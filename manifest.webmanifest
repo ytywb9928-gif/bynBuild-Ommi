@@ -1,0 +1,17 @@
+{
+  "name": "AppForge",
+  "short_name": "AppForge",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#080b24",
+  "theme_color": "#080b24",
+  "icons": [
+    {
+      "src": "logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "description": "أنشئ مشاريع التطبيقات وارفع ملفات APK ومصادر ZIP وأدرها من مكان واحد."
+}
