@@ -4,11 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core.dart';
+import 'notify.dart';
 import 'screens.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Session.i.load();
+  try {
+    await Notifier.i.init();
+  } catch (_) {}
   Projects.i.load();
   unawaited(Session.i.validate());
   runApp(const AppForgeApp());
@@ -23,6 +27,7 @@ class AppForgeApp extends StatelessWidget {
     return MaterialApp(
       title: 'AppForge',
       debugShowCheckedModeBanner: false,
+      scaffoldMessengerKey: Notifier.msgKey,
       locale: const Locale('ar'),
       supportedLocales: const [Locale('ar')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,

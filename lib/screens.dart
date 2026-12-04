@@ -6,6 +6,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'core.dart';
+import 'notify.dart';
 
 const kBg = Color(0xFF080B24);
 const kPanel = Color(0xFF111638);
@@ -113,9 +114,6 @@ class SetupScreen extends StatefulWidget {
 class _SetupState extends State<SetupScreen> {
   final _pat = TextEditingController();
   final _cid = TextEditingController(text: Session.i.clientId);
-  final _key = TextEditingController();
-  final _model = TextEditingController(text: Session.i.aiModel);
-  String _prov = Session.i.provider;
   String? _busy, _err;
   bool _patMode = false;
   DeviceCode? _dev;
@@ -126,8 +124,6 @@ class _SetupState extends State<SetupScreen> {
     Session.i.cancelQuick();
     _pat.dispose();
     _cid.dispose();
-    _key.dispose();
-    _model.dispose();
     super.dispose();
   }
 
@@ -237,47 +233,17 @@ class _SetupState extends State<SetupScreen> {
   Widget _aiStep() {
     final s = Session.i;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _head('ربط الذكاء الاصطناعي', 'تم الدخول كـ @${s.login}. أضف مفتاح مزوّدك ويُحفظ على هاتفك فقط'),
-      Panel(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (s.keys.isNotEmpty) ...[
-            Text('محفوظ على هاتفك: ${s.keys.keys.map((k) => kProviders[k]).join(' ، ')} (يتم التبديل بينها تلقائيًا عند نفاد الحد)', style: const TextStyle(color: kMuted, fontSize: 12.5)),
+      _head('ربط الذكاء الاصطناعي', 'تم الدخول كـ @${s.login}. اختر طريقة الربط وتُحفظ على هاتفك فقط'),
+      if (s.keys.isNotEmpty)
+        Panel(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('محفوظ على هاتفك: ${s.keys.keys.map((k) => kProviders[k]).join(' ، ')}', style: const TextStyle(color: kMuted, fontSize: 12.5)),
             const SizedBox(height: 10),
             GradButton(label: 'متابعة بالمحفوظ', icon: Icons.play_arrow_rounded, onTap: s.continueSaved),
-            TextButton(onPressed: s.clearKeys, child: const Text('حذف كل المفاتيح')),
-            const Divider(height: 24),
-          ],
-          GradButton(label: 'ربط سريع بضغطة واحدة (OpenRouter)', icon: Icons.bolt, loading: _busy == 'quick', onTap: _busy != null ? null : () => _run('quick', s.quickOpenRouter)),
-          const SizedBox(height: 4),
-          const Text('يفتح OpenRouter للموافقة ثم يعيدك تلقائيًا دون نسخ أي مفتاح. يُخصم الاستخدام من رصيدك في OpenRouter.', style: TextStyle(color: kMuted, fontSize: 12), textAlign: TextAlign.center),
-          const Divider(height: 28),
-          const Text('أو أدخل مفتاحًا مباشرة', style: TextStyle(color: kMuted)),
-          const SizedBox(height: 8),
-          Wrap(spacing: 8, runSpacing: 4, children: [
-            for (final e in kProviders.entries)
-              ChoiceChip(label: Text(e.value), selected: _prov == e.key, onSelected: (_) => setState(() => _prov = e.key)),
           ]),
-          const SizedBox(height: 12),
-          TextField(controller: _key, obscureText: true, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: _prov == 'groq' ? 'gsk_...' : _prov == 'openrouter' ? 'sk-or-...' : 'API Key')),
-          const SizedBox(height: 10),
-          TextField(controller: _model, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: 'الموديل (اختياري) — ${kDefaultModels[_prov]}')),
-          const SizedBox(height: 12),
-          GradButton(label: 'اختبار وحفظ (إضافة كمزوّد)', icon: Icons.auto_awesome, loading: _busy == 'ai', onTap: _busy != null ? null : () => _run('ai', () => s.saveAi(_prov, _key.text, _model.text))),
-          TextButton(
-            onPressed: () => openUrl(_prov == 'gemini'
-                ? 'https://aistudio.google.com/apikey'
-                : _prov == 'openai'
-                    ? 'https://platform.openai.com/api-keys'
-                    : _prov == 'groq'
-                        ? 'https://console.groq.com/keys'
-                        : _prov == 'openrouter'
-                            ? 'https://openrouter.ai/settings/keys'
-                            : 'https://console.anthropic.com/settings/keys'),
-            child: const Text('الحصول على مفتاح'),
-          ),
-          TextButton(onPressed: s.logout, child: const Text('تغيير حساب GitHub')),
-        ]),
-      ),
+        ),
+      const LinkCards(),
+      TextButton(onPressed: s.logout, child: const Text('تغيير حساب GitHub')),
     ]);
   }
 
@@ -301,6 +267,209 @@ class _SetupState extends State<SetupScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+
+// ───────────── الإعدادات + بطاقات الربط ─────────────
+const kLinkInfo = <String, (String, String, String)>{
+  'deepseek': ('DeepSeek', 'https://platform.deepseek.com/api_keys', 'platform.deepseek.com'),
+  'groq': ('Groq', 'https://console.groq.com/keys', 'console.groq.com'),
+  'gemini': ('Gemini', 'https://aistudio.google.com/apikey', 'aistudio.google.com'),
+  'openai': ('OpenAI', 'https://platform.openai.com/api-keys', 'platform.openai.com'),
+  'anthropic': ('Anthropic', 'https://console.anthropic.com/settings/keys', 'console.anthropic.com'),
+};
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+  @override
+  State<SettingsScreen> createState() => _SettingsState();
+}
+
+class _SettingsState extends State<SettingsScreen> {
+  bool _popped = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([Session.i, Notifier.i]),
+      builder: (context, _) {
+        final s = Session.i;
+        if (!s.ready && !_popped) {
+          _popped = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) Navigator.of(context).pop();
+          });
+        }
+        return Scaffold(
+          appBar: AppBar(title: const Text('الإعدادات')),
+          body: SafeArea(
+            child: ListView(padding: const EdgeInsets.all(16), children: [
+              Panel(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  const Text('حساب GitHub', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 6),
+                  ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.person_outline), title: Text('@${s.login}', textDirection: TextDirection.ltr), subtitle: const Text('مرتبط بالتطبيق')),
+                  GradButton(label: 'تسجيل الخروج من GitHub', icon: Icons.logout, outline: true, onTap: s.logout),
+                ]),
+              ),
+              Panel(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  const Text('الإشعارات', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  const Text('تنبيهك عند بدء البناء ونجاحه وعند الأخطاء أو نفاد الرصيد/الحد.', style: TextStyle(color: kMuted, fontSize: 12.5)),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('تفعيل الإشعارات'),
+                    value: Notifier.i.enabled,
+                    onChanged: (v) => Notifier.i.setEnabled(v),
+                  ),
+                  GradButton(
+                    label: 'اختبار إشعار',
+                    icon: Icons.notifications_active_outlined,
+                    outline: true,
+                    onTap: () async {
+                      final ok = await Notifier.i.test();
+                      if (!ok && context.mounted) snack(context, 'إشعارات النظام معطّلة. فعّلها لـ AppForge من إعدادات أندرويد.');
+                    },
+                  ),
+                ]),
+              ),
+              const Padding(padding: EdgeInsets.fromLTRB(4, 4, 4, 8), child: Text('ربط الذكاء الاصطناعي', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900))),
+              const LinkCards(),
+            ]),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class LinkCards extends StatefulWidget {
+  const LinkCards({super.key});
+  @override
+  State<LinkCards> createState() => _LinkCardsState();
+}
+
+class _LinkCardsState extends State<LinkCards> {
+  final Map<String, TextEditingController> _c = {for (final k in kLinkInfo.keys) k: TextEditingController()};
+  String? _busy, _err;
+
+  @override
+  void dispose() {
+    for (final c in _c.values) {
+      c.dispose();
+    }
+    Session.i.cancelQuick();
+    super.dispose();
+  }
+
+  Future<void> _run(String key, Future<void> Function() f) async {
+    setState(() {
+      _busy = key;
+      _err = null;
+    });
+    try {
+      await f();
+    } catch (e) {
+      _err = errText(e);
+    }
+    if (mounted) setState(() => _busy = null);
+  }
+
+  Widget _title(String t, String sub) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(t, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+          Text(sub, style: const TextStyle(color: kMuted, fontSize: 12.5)),
+        ]),
+      );
+
+  Widget _pill(String prov) {
+    final s = Session.i;
+    final linked = s.keys.containsKey(prov);
+    final txt = linked ? (s.provider == prov ? 'تم الربط ✓ · أساسي' : 'تم الربط ✓') : 'غير مربوط';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(color: linked ? const Color(0x3322C55E) : const Color(0x22FFFFFF), borderRadius: BorderRadius.circular(20)),
+      child: Text(txt, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: linked ? const Color(0xFF86EFAC) : kMuted)),
+    );
+  }
+
+  Widget _manage(String prov) {
+    final s = Session.i;
+    if (!s.keys.containsKey(prov)) return const SizedBox.shrink();
+    return Wrap(spacing: 4, children: [
+      if (s.provider != prov) TextButton(onPressed: () => s.setPrimary(prov), child: const Text('اجعله الأساسي')),
+      TextButton(onPressed: () => s.removeProvider(prov), child: const Text('حذف الربط')),
+    ]);
+  }
+
+  Widget _openRouter() {
+    final s = Session.i;
+    final linked = s.keys.containsKey('openrouter');
+    return Panel(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Expanded(child: Text('OpenRouter', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800))),
+          _pill('openrouter'),
+        ]),
+        const SizedBox(height: 6),
+        const Text('موافقة واحدة في المتصفح ثم يعود التطبيق تلقائيًا ويحفظ المفتاح دون نسخ. الموديل الافتراضي المجاني: openrouter/free', style: TextStyle(color: kMuted, fontSize: 12.5)),
+        const SizedBox(height: 12),
+        GradButton(label: linked ? 'إعادة الربط السريع' : 'ربط سريع بضغطة واحدة', icon: Icons.bolt, loading: _busy == 'openrouter', onTap: _busy != null ? null : () => _run('openrouter', s.quickOpenRouter)),
+        _manage('openrouter'),
+      ]),
+    );
+  }
+
+  Widget _keyCard(String prov) {
+    final s = Session.i;
+    final info = kLinkInfo[prov]!;
+    final ctrl = _c[prov]!;
+    return Panel(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(child: Text(info.$1, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800))),
+          _pill(prov),
+        ]),
+        const SizedBox(height: 8),
+        Text('1. افتح الموقع الرسمي (${info.$3})\n2. أنشئ مفتاح API وانسخه\n3. الصقه هنا واضغط حفظ', style: const TextStyle(color: kMuted, fontSize: 12.5, height: 1.6)),
+        const SizedBox(height: 12),
+        GradButton(label: 'جلب المفتاح', icon: Icons.open_in_new, outline: true, onTap: () => openUrl(info.$2)),
+        const SizedBox(height: 10),
+        TextField(controller: ctrl, obscureText: true, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'الصق مفتاح API هنا')),
+        const SizedBox(height: 10),
+        GradButton(
+          label: 'حفظ',
+          icon: Icons.check,
+          loading: _busy == prov,
+          onTap: _busy != null
+              ? null
+              : () => _run(prov, () async {
+                    await s.saveAi(prov, ctrl.text, '');
+                    ctrl.clear();
+                  }),
+        ),
+        _manage(prov),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Session.i,
+      builder: (context, _) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _title('⚡ ربط سريع / مباشر', 'بضغطة موافقة واحدة دون نسخ أي مفتاح'),
+        _openRouter(),
+        _title('🔑 ربط عبر مفتاح API', 'اجلب المفتاح من الموقع الرسمي ثم الصقه هنا'),
+        for (final k in kLinkInfo.keys) _keyCard(k),
+        if (_err != null) Padding(padding: const EdgeInsets.fromLTRB(6, 0, 6, 12), child: Text(_err!, style: const TextStyle(color: Color(0xFFFCA5A5)))),
+      ]),
     );
   }
 }
@@ -336,33 +505,7 @@ class _HomeState extends State<HomeScreen> {
     }
   }
 
-  void _settings(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: kPanel,
-      builder: (c) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('الحساب والربط', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 10),
-            ListTile(leading: const Icon(Icons.person_outline), title: Text('@${Session.i.login}'), subtitle: const Text('حساب GitHub')),
-            ListTile(leading: const Icon(Icons.auto_awesome), title: Text(Session.i.aiName), subtitle: const Text('الذكاء الاصطناعي')),
-            const SizedBox(height: 8),
-            GradButton(label: 'تسجيل الخروج من GitHub', icon: Icons.logout, outline: true, onTap: () {
-              Navigator.pop(c);
-              Session.i.logout();
-            }),
-            const SizedBox(height: 8),
-            GradButton(label: 'إدارة مزوّدي الذكاء الاصطناعي', icon: Icons.swap_horiz, outline: true, onTap: () {
-              Navigator.pop(c);
-              Session.i.resetAi();
-            }),
-          ]),
-        ),
-      ),
-    );
-  }
+  void _settings(BuildContext context) => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
 
   @override
   Widget build(BuildContext context) {

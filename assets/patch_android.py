@@ -52,6 +52,24 @@ for g in ('android/app/build.gradle', 'android/app/build.gradle.kts'):
             f.write(s2)
 print('applicationId =', appid)
 
+# ---------- تفعيل desugaring (مطلوب لمكتبة الإشعارات) ----------
+for g in ('android/app/build.gradle', 'android/app/build.gradle.kts'):
+    if not os.path.exists(g):
+        continue
+    with open(g, encoding='utf-8') as f:
+        s = f.read()
+    if 'coreLibraryDesugaring' in s or 'CoreLibraryDesugaring' in s:
+        continue
+    kts = g.endswith('.kts')
+    flag = 'isCoreLibraryDesugaringEnabled = true' if kts else 'coreLibraryDesugaringEnabled true'
+    s = re.sub(r'compileOptions\s*\{', 'compileOptions {\n        ' + flag, s, count=1)
+    if kts:
+        s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")\n}\n'
+    else:
+        s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'\n}\n"
+    with open(g, 'w', encoding='utf-8') as f:
+        f.write(s)
+
 # ---------- الأيقونة ----------
 from PIL import Image, ImageDraw
 

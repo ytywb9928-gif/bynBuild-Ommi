@@ -13,6 +13,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'notify.dart';
+
 // ───────────────────────── أخطاء ─────────────────────────
 class AppError implements Exception {
   final String msg;
@@ -38,13 +40,14 @@ String errText(Object e) {
 /// Client ID لتطبيق GitHub OAuth (يجب تفعيل Device Flow فيه). اتركه فارغًا ليُدخله المستخدم من الشاشة.
 const String kDefaultClientId = '';
 
-const kProviders = <String, String>{'gemini': 'Gemini', 'openai': 'OpenAI', 'anthropic': 'Anthropic', 'groq': 'Groq', 'openrouter': 'OpenRouter'};
+const kProviders = <String, String>{'gemini': 'Gemini', 'openai': 'OpenAI', 'anthropic': 'Anthropic', 'groq': 'Groq', 'openrouter': 'OpenRouter', 'deepseek': 'DeepSeek'};
 const kDefaultModels = <String, String>{
   'gemini': 'gemini-3.5-flash',
   'openai': 'gpt-4.1',
   'anthropic': 'claude-sonnet-5-5',
   'groq': 'llama-3.3-70b-versatile',
   'openrouter': 'openrouter/free',
+  'deepseek': 'deepseek-chat',
 };
 
 class DeviceCode {
@@ -279,13 +282,14 @@ class Session extends ChangeNotifier {
       }
       return parts.where((p) => p is Map && p['thought'] != true).map((p) => ((p as Map)['text'] ?? '').toString()).join();
     }
-    if (prov == 'openai' || prov == 'groq' || prov == 'openrouter') {
+    if (prov == 'openai' || prov == 'groq' || prov == 'openrouter' || prov == 'deepseek') {
       final j = await post(
-        Uri.parse(prov == 'groq'
-            ? 'https://api.groq.com/openai/v1/chat/completions'
-            : prov == 'openrouter'
-                ? 'https://openrouter.ai/api/v1/chat/completions'
-                : 'https://api.openai.com/v1/chat/completions'),
+        Uri.parse(const {
+              'groq': 'https://api.groq.com/openai/v1/chat/completions',
+              'openrouter': 'https://openrouter.ai/api/v1/chat/completions',
+              'deepseek': 'https://api.deepseek.com/chat/completions',
+            }[prov] ??
+            'https://api.openai.com/v1/chat/completions'),
         {'authorization': 'Bearer $key'},
         {
           'model': m,
@@ -467,6 +471,9 @@ class Session extends ChangeNotifier {
         case 'openrouter':
           u = Uri.parse('https://openrouter.ai/api/v1/auth/key');
           h = {'Authorization': 'Bearer $key'};
+        case 'deepseek':
+          u = Uri.parse('https://api.deepseek.com/models');
+          h = {'Authorization': 'Bearer $key'};
         case 'groq':
           u = Uri.parse('https://api.groq.com/openai/v1/models');
           h = {'Authorization': 'Bearer $key'};
@@ -543,6 +550,28 @@ class Session extends ChangeNotifier {
 
   Future<void> resetAi() async {
     aiOk = false;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> removeProvider(String prov) async {
+    keys.remove(prov);
+    models.remove(prov);
+    if (provider == prov) {
+      provider = keys.isNotEmpty ? keys.keys.first : provider;
+      aiKey = keys[provider] ?? '';
+      aiModel = models[provider] ?? '';
+    }
+    if (aiKey.isEmpty) aiOk = false;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> setPrimary(String prov) async {
+    if (!keys.containsKey(prov)) return;
+    provider = prov;
+    aiKey = keys[prov]!;
+    aiModel = models[prov] ?? '';
     await _persist();
     notifyListeners();
   }
@@ -828,6 +857,7 @@ const Map<String, String> kDeps = {
   'sqflite': '2.4.1',
   'image_picker': '1.1.2',
   'share_plus': '10.1.3',
+  'flutter_local_notifications': '17.2.4',
 };
 const Set<String> kSafePerms = {'INTERNET', 'ACCESS_NETWORK_STATE', 'VIBRATE', 'WAKE_LOCK', 'POST_NOTIFICATIONS', 'CAMERA'};
 
@@ -846,7 +876,7 @@ OUTPUT FORMAT (strict, plain text, NO markdown fences, NO commentary before or a
 
 RULES:
 - Only files under lib/ ending in .dart. Do NOT output pubspec.yaml, android files or workflows: they are generated for you. The Dart package name is forged_app.
-- Allowed dependencies (only these, list the ones you import in META): http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus. Never import any other package (no intl, no provider, no google_fonts).
+- Allowed dependencies (only these, list the ones you import in META): http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus, flutter_local_notifications. Never import any other package (no intl, no provider, no google_fonts).
 - permissions: only what is really needed, from: INTERNET, ACCESS_NETWORK_STATE, VIBRATE, WAKE_LOCK, POST_NOTIFICATIONS, CAMERA. Use INTERNET only if the app uses the network.
 - No assets: no image files, no custom fonts, no keys, no fake URLs. Use Material Icons only. If the app needs an API, use a real keyless public API.
 - Every feature must really work: no placeholder buttons, no TODO, no fake data shown as real. Handle loading, errors and no-internet states. Persist user data with shared_preferences or sqflite when it makes sense.
@@ -900,7 +930,7 @@ lib/other.dart | what it contains
 @@@END@@@
 RULES:
 - 1 to 6 files, only under lib/ ending in .dart; lib/main.dart is the entry point. Fewer, compact files are better.
-- Allowed dependencies: http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus. Allowed permissions: INTERNET, ACCESS_NETWORK_STATE, VIBRATE, WAKE_LOCK, POST_NOTIFICATIONS, CAMERA.
+- Allowed dependencies: http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus, flutter_local_notifications. Allowed permissions: INTERNET, ACCESS_NETWORK_STATE, VIBRATE, WAKE_LOCK, POST_NOTIFICATIONS, CAMERA.
 - When CURRENT FILES are given, list ONLY the files that must change or be created, plus @@@DELETE lines for removed files.
 - When a BUILD LOG is given, list the files that must change to fix the root cause.
 - Every feature must really work. If the user writes Arabic, the UI is Arabic and RTL.
@@ -914,10 +944,11 @@ OUTPUT FORMAT (strict, plain text, no markdown fences, no commentary):
 @@@END@@@
 RULES:
 - Output only the requested file, complete and compilable. Never partial code or placeholders/TODO.
-- Allowed packages: http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus (only those listed as available). Import sibling files with package:forged_app/<file>.dart and use the exact class/function names of the already written files.
+- Allowed packages: http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus, flutter_local_notifications (only those listed as available). Import sibling files with package:forged_app/<file>.dart and use the exact class/function names of the already written files.
 - No assets, no fake URLs, Material Icons only, handle loading/error/no-internet states, keep the code compact.
 - If the user writes Arabic, all UI text is Arabic and the app is RTL: in MaterialApp use builder: (context, child) => Directionality(textDirection: TextDirection.rtl, child: child!). Do not set locale.
 - lib/main.dart must define main() and the root app widget.
+- For notifications use flutter_local_notifications: initialize with AndroidInitializationSettings('@mipmap/ic_launcher') and request permission with resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission().
 - Always finish with @@@END@@@.
 ''';
 
@@ -1013,6 +1044,7 @@ class Job extends ChangeNotifier {
 
   void log(String s) {
     logs.add(s);
+    if (busy) Notifier.i.progress(p.name, s);
     notifyListeners();
   }
 
@@ -1026,6 +1058,7 @@ class Job extends ChangeNotifier {
     logs.clear();
     p.status = 'building';
     notifyListeners();
+    Notifier.i.begin(p.name);
     try {
       if (p.repo.isEmpty) await _createRepo();
       if (record) p.history.add(request);
@@ -1039,6 +1072,7 @@ class Job extends ChangeNotifier {
         final done = await _watch(run);
         if (done['conclusion'] == 'success') {
           await _getApk(done);
+          Notifier.i.done(p.name, 'APK جاهز للتثبيت');
           await install();
           return;
         }
@@ -1052,6 +1086,7 @@ class Job extends ChangeNotifier {
       if (p.status == 'building') p.status = 'failed';
       error = errText(e);
       logs.add('⚠️ $error');
+      Notifier.i.fail(p.name, error!);
     } finally {
       busy = false;
       progress = null;
@@ -1099,6 +1134,7 @@ class Job extends ChangeNotifier {
       if (kSafePerms.contains(x.toString())) p.perms.add(x.toString());
     }
     if (p.deps.contains('http')) p.perms.add('INTERNET');
+    p.perms.add('POST_NOTIFICATIONS');
 
     final files = <String, String>{
       ...gen.files,
@@ -1392,6 +1428,7 @@ class Job extends ChangeNotifier {
     notice = null;
     logs.clear();
     notifyListeners();
+    Notifier.i.begin(p.name);
     try {
       log('🔎 فحص آخر بناء…');
       final r = await GH.latestRun(p.repo, p.branch);
@@ -1403,16 +1440,19 @@ class Job extends ChangeNotifier {
         } else {
           log('✅ هذا هو آخر إصدار.');
         }
+        Notifier.i.done(p.name, 'APK جاهز للتثبيت');
         await install();
       } else {
         failLog = await _failureLog(done['id'] as int);
         p.status = 'failed';
         error = 'فشل آخر بناء. اضغط «إصلاح تلقائي» ليصلحه الذكاء الاصطناعي.';
         logs.add('⚠️ $error');
+        Notifier.i.fail(p.name, error!);
       }
     } catch (e) {
       error = errText(e);
       logs.add('⚠️ $error');
+      Notifier.i.fail(p.name, error!);
     } finally {
       busy = false;
       progress = null;

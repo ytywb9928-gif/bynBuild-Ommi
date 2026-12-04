@@ -4,7 +4,8 @@
   "permissions": [
     "INTERNET",
     "ACCESS_NETWORK_STATE",
-    "REQUEST_INSTALL_PACKAGES"
+    "REQUEST_INSTALL_PACKAGES",
+    "POST_NOTIFICATIONS"
   ],
   "queries": true
 }
