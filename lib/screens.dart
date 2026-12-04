@@ -240,6 +240,13 @@ class _SetupState extends State<SetupScreen> {
       _head('ربط الذكاء الاصطناعي', 'تم الدخول كـ @${s.login}. أضف مفتاح مزوّدك ويُحفظ على هاتفك فقط'),
       Panel(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (s.keys.isNotEmpty) ...[
+            Text('محفوظ على هاتفك: ${s.keys.keys.map((k) => kProviders[k]).join(' ، ')} (يتم التبديل بينها تلقائيًا عند نفاد الحد)', style: const TextStyle(color: kMuted, fontSize: 12.5)),
+            const SizedBox(height: 10),
+            GradButton(label: 'متابعة بالمحفوظ', icon: Icons.play_arrow_rounded, onTap: s.continueSaved),
+            TextButton(onPressed: s.clearKeys, child: const Text('حذف كل المفاتيح')),
+            const Divider(height: 24),
+          ],
           GradButton(label: 'ربط سريع بضغطة واحدة (OpenRouter)', icon: Icons.bolt, loading: _busy == 'quick', onTap: _busy != null ? null : () => _run('quick', s.quickOpenRouter)),
           const SizedBox(height: 4),
           const Text('يفتح OpenRouter للموافقة ثم يعيدك تلقائيًا دون نسخ أي مفتاح. يُخصم الاستخدام من رصيدك في OpenRouter.', style: TextStyle(color: kMuted, fontSize: 12), textAlign: TextAlign.center),
@@ -255,7 +262,7 @@ class _SetupState extends State<SetupScreen> {
           const SizedBox(height: 10),
           TextField(controller: _model, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: 'الموديل (اختياري) — ${kDefaultModels[_prov]}')),
           const SizedBox(height: 12),
-          GradButton(label: 'اختبار وحفظ المفتاح', icon: Icons.auto_awesome, loading: _busy == 'ai', onTap: _busy != null ? null : () => _run('ai', () => s.saveAi(_prov, _key.text, _model.text))),
+          GradButton(label: 'اختبار وحفظ (إضافة كمزوّد)', icon: Icons.auto_awesome, loading: _busy == 'ai', onTap: _busy != null ? null : () => _run('ai', () => s.saveAi(_prov, _key.text, _model.text))),
           TextButton(
             onPressed: () => openUrl(_prov == 'gemini'
                 ? 'https://aistudio.google.com/apikey'
@@ -299,8 +306,22 @@ class _SetupState extends State<SetupScreen> {
 }
 
 // ───────────── الرئيسية ─────────────
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+  @override
+  State<HomeScreen> createState() => _HomeState();
+}
+
+class _HomeState extends State<HomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && Projects.i.items.isEmpty) {
+        Navigator.push(context, MaterialPageRoute(builder: (_) => const NewProjectScreen()));
+      }
+    });
+  }
 
   (String, Color) _status(Project p) {
     switch (p.status) {
@@ -333,7 +354,7 @@ class HomeScreen extends StatelessWidget {
               Session.i.logout();
             }),
             const SizedBox(height: 8),
-            GradButton(label: 'تغيير مفتاح الذكاء الاصطناعي', icon: Icons.swap_horiz, outline: true, onTap: () {
+            GradButton(label: 'إدارة مزوّدي الذكاء الاصطناعي', icon: Icons.swap_horiz, outline: true, onTap: () {
               Navigator.pop(c);
               Session.i.resetAi();
             }),
@@ -495,6 +516,23 @@ class _ProjectState extends State<ProjectScreen> {
     }
   }
 
+  Widget _tracker(int stage) => Column(children: [
+        for (var i = 0; i < Job.stages.length; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: Row(children: [
+              if (stage > i + 1)
+                const Icon(Icons.check_circle, size: 20, color: Color(0xFF22C55E))
+              else if (stage == i + 1)
+                const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5))
+              else
+                const Icon(Icons.radio_button_unchecked, size: 20, color: kMuted),
+              const SizedBox(width: 10),
+              Expanded(child: Text(Job.stages[i], style: TextStyle(fontWeight: stage == i + 1 ? FontWeight.w800 : FontWeight.w500, color: stage >= i + 1 ? Colors.white : kMuted))),
+            ]),
+          ),
+      ]);
+
   Future<void> _publish() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -573,6 +611,8 @@ class _ProjectState extends State<ProjectScreen> {
                 ]),
                 const SizedBox(height: 14),
                 if (job.busy) ...[
+                  _tracker(job.stage),
+                  const SizedBox(height: 12),
                   LinearProgressIndicator(value: job.progress, minHeight: 6, borderRadius: BorderRadius.circular(6)),
                   const SizedBox(height: 10),
                   Text(job.logs.isEmpty ? 'جارٍ العمل…' : job.logs.last, style: const TextStyle(color: kMuted)),
@@ -583,6 +623,10 @@ class _ProjectState extends State<ProjectScreen> {
                   if (job.notice != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(job.notice!, style: const TextStyle(color: Color(0xFFFBBF24)))),
                   if (hasApk) ...[
                     GradButton(label: p.run > 1 ? 'تثبيت / تحديث التطبيق' : 'تثبيت التطبيق', icon: Icons.download_done, onTap: job.install),
+                    if (p.run > 0) ...[
+                      const SizedBox(height: 8),
+                      GradButton(label: 'رابط تنزيل APK (GitHub)', icon: Icons.link, outline: true, onTap: () => openUrl('https://github.com/${p.repo}/releases/tag/build-${p.run}')),
+                    ],
                     const SizedBox(height: 8),
                     Row(children: [
                       Expanded(child: GradButton(label: 'مشاركة APK', icon: Icons.share, outline: true, onTap: _shareApk)),

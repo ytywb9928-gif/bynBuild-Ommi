@@ -29,6 +29,8 @@ String errText(Object e) {
     return 'لا يوجد اتصال بالإنترنت أو تعذّر الوصول إلى الخادم.';
   }
   if (e is TimeoutException) return 'انتهت مهلة الاتصال، حاول مرة أخرى.';
+  if (e is HandshakeException) return 'تعذّر إنشاء اتصال آمن. تحقق من الإنترنت والتاريخ والوقت.';
+  if (e is FormatException) return 'ورد رد غير مفهوم من الخادم. حاول مرة أخرى.';
   return 'حدث خطأ غير متوقع: $e';
 }
 
@@ -42,7 +44,7 @@ const kDefaultModels = <String, String>{
   'openai': 'gpt-4.1',
   'anthropic': 'claude-sonnet-5-5',
   'groq': 'llama-3.3-70b-versatile',
-  'openrouter': 'openrouter/auto',
+  'openrouter': 'openrouter/free',
 };
 
 class DeviceCode {
@@ -58,6 +60,7 @@ class Session extends ChangeNotifier {
   late SharedPreferences prefs;
   String token = '', login = '', clientId = '';
   String provider = 'gemini', aiKey = '', aiModel = '';
+  Map<String, String> keys = {}, models = {};
   bool aiOk = false;
   String? error;
   bool _cancel = false;
@@ -75,6 +78,19 @@ class Session extends ChangeNotifier {
     if (!kProviders.containsKey(provider)) provider = 'gemini';
     aiKey = prefs.getString('aiKey') ?? '';
     aiModel = prefs.getString('aiModel') ?? '';
+    try {
+      final m = jsonDecode(prefs.getString('aiKeys') ?? '{}') as Map;
+      m.forEach((k, v) {
+        if (kProviders.containsKey(k) && v is Map && (v['k'] ?? '').toString().isNotEmpty) {
+          keys[k.toString()] = v['k'].toString();
+          models[k.toString()] = (v['m'] ?? '').toString();
+        }
+      });
+    } catch (_) {}
+    if (aiKey.isNotEmpty && !keys.containsKey(provider)) {
+      keys[provider] = aiKey;
+      models[provider] = aiModel;
+    }
     aiOk = prefs.getBool('aiOk') ?? false;
   }
 
@@ -85,6 +101,7 @@ class Session extends ChangeNotifier {
     await prefs.setString('provider', provider);
     await prefs.setString('aiKey', aiKey);
     await prefs.setString('aiModel', aiModel);
+    await prefs.setString('aiKeys', jsonEncode({for (final e in keys.entries) e.key: {'k': e.value, 'm': models[e.key] ?? ''}}));
     await prefs.setBool('aiOk', aiOk);
   }
 
@@ -197,6 +214,13 @@ class Session extends ChangeNotifier {
     }).timeout(const Duration(seconds: 30));
     if (res.statusCode == 401) throw AppError('التوكن غير صالح أو منتهي.');
     if (res.statusCode != 200) throw AppError('تعذّر التحقق من الحساب (${res.statusCode}).');
+    final sc = res.headers['x-oauth-scopes'];
+    if (sc != null) {
+      final have = sc.split(',').map((e) => e.trim()).toSet();
+      if (!have.contains('repo') || !have.contains('workflow')) {
+        throw AppError('التوكن ينقصه صلاحية ${[if (!have.contains('repo')) 'repo', if (!have.contains('workflow')) 'workflow'].join(' و ')}. أنشئ توكنًا بالصلاحيتين repo وworkflow.');
+      }
+    }
     final j = jsonDecode(utf8.decode(res.bodyBytes));
     final l = (j is Map ? j['login'] : null)?.toString() ?? '';
     if (l.isEmpty) throw AppError('تعذّر قراءة حساب GitHub.');
@@ -208,9 +232,9 @@ class Session extends ChangeNotifier {
   }
 
   // ── الذكاء الاصطناعي مباشرة من الهاتف ──
-  Future<String> _call({required String prov, required String key, required String model, required String system, required String prompt}) async {
+  Future<String> _call({required String prov, required String key, required String model, required String system, required String prompt, int maxTokens = 3500}) async {
     final m = model.trim().isEmpty ? kDefaultModels[prov]! : model.trim();
-    const maxTokens = 32000;
+    
     Future<Map> post(Uri u, Map<String, String> h, Object body) async {
       final res = await http.post(u, headers: {'content-type': 'application/json', ...h}, body: jsonEncode(body)).timeout(const Duration(minutes: 8));
       dynamic j;
@@ -223,7 +247,16 @@ class Session extends ChangeNotifier {
       if (res.statusCode >= 400) {
         final e = j['error'];
         final msg = (e is Map ? e['message'] : e)?.toString() ?? 'HTTP ${res.statusCode}';
-        throw AppError('الذكاء الاصطناعي: $msg', auth: res.statusCode == 401 || res.statusCode == 403 || (res.statusCode == 400 && msg.toLowerCase().contains('api key')), code: res.statusCode);
+        const human = {
+          401: 'مفتاح الذكاء الاصطناعي غير صالح',
+          402: 'الرصيد غير كافٍ في حساب المزوّد',
+          403: 'المفتاح غير مسموح له بهذا الطلب',
+          404: 'الموديل غير موجود أو غير متاح',
+          413: 'الطلب كبير جدًا',
+          429: 'تم تجاوز حد الطلبات',
+        };
+        final h = human[res.statusCode] ?? 'الذكاء الاصطناعي';
+        throw AppError('$h: $msg', auth: res.statusCode == 401 || res.statusCode == 403 || (res.statusCode == 400 && msg.toLowerCase().contains('api key')), code: res.statusCode);
       }
       return j;
     }
@@ -235,7 +268,7 @@ class Session extends ChangeNotifier {
         {
           'systemInstruction': {'parts': [{'text': system}]},
           'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
-          'generationConfig': {'maxOutputTokens': maxTokens},
+          'generationConfig': {'maxOutputTokens': maxTokens < 8192 ? 8192 : maxTokens},
         },
       );
       final cands = j['candidates'];
@@ -256,6 +289,7 @@ class Session extends ChangeNotifier {
         {'authorization': 'Bearer $key'},
         {
           'model': m,
+          if (prov == 'openai') 'max_completion_tokens': maxTokens else 'max_tokens': maxTokens,
           'messages': [
             {'role': 'system', 'content': system},
             {'role': 'user', 'content': prompt},
@@ -286,9 +320,64 @@ class Session extends ChangeNotifier {
     return '';
   }
 
-  Future<String> ai({required String system, required String prompt}) async {
+  static bool _swap(AppError e) {
+    final c = e.code;
+    if (c == null) return false;
+    if (c == 400) return RegExp(r'token|context|length|max|model|credit|limit|quota|balance|key', caseSensitive: false).hasMatch(e.msg);
+    return c == 401 || c == 402 || c == 403 || c == 404 || c == 408 || c == 413 || c == 429 || c >= 500;
+  }
+
+  /// يجرّب المزوّد الحالي ثم الموديل الافتراضي ثم باقي المزوّدين المحفوظين تلقائيًا.
+  Future<String> ai({required String system, required String prompt, void Function(String)? log}) async {
     if (aiKey.isEmpty) throw AppError('أضف مفتاح الذكاء الاصطناعي أولًا.', auth: true);
-    return await _call(prov: provider, key: aiKey, model: aiModel, system: system, prompt: prompt);
+    final order = <(String, String, String)>[];
+    final seen = <String>{};
+    void add(String p, String k, String m) {
+      if (k.isEmpty || !seen.add('$p|$m')) return;
+      order.add((p, k, m));
+    }
+
+    add(provider, aiKey, aiModel);
+    if (aiModel.trim().isNotEmpty) add(provider, aiKey, '');
+    if (provider == 'openrouter') {
+      add('openrouter', aiKey, 'openrouter/free');
+      add('openrouter', aiKey, 'meta-llama/llama-3.3-70b-instruct:free');
+    }
+    keys.forEach((p, k) {
+      if (p != provider) add(p, k, models[p] ?? '');
+    });
+    AppError? last;
+    var text = prompt;
+    for (var pass = 0; pass < 3; pass++) {
+      var sizeOrRate = true, onlyRate = true;
+      for (final o in order) {
+        try {
+          return await _call(prov: o.$1, key: o.$2, model: o.$3, system: system, prompt: text);
+        } on AppError catch (e) {
+          last = e;
+          if (!_swap(e)) rethrow;
+          if (e.code != 429) onlyRate = false;
+          if (!const [400, 402, 413, 429].contains(e.code)) sizeOrRate = false;
+          log?.call('↪️ تعذّر ${kProviders[o.$1]} (${e.code}) — تجربة بديل…');
+        } on TimeoutException {
+          last = AppError('انتهت مهلة الاتصال بالذكاء الاصطناعي.');
+          onlyRate = false;
+          sizeOrRate = false;
+          log?.call('↪️ انتهت مهلة ${kProviders[o.$1]} — تجربة بديل…');
+        }
+      }
+      if (pass == 2 || !sizeOrRate) break;
+      if (onlyRate) {
+        log?.call('⏳ حد معدل الطلبات، إعادة المحاولة بعد قليل…');
+        await Future.delayed(const Duration(seconds: 12));
+      }
+      if (text.length > 5000) {
+        final h = (text.length * 0.25).round(), t = (text.length * 0.35).round();
+        text = '${text.substring(0, h)}\n…[trimmed]…\n${text.substring(text.length - t)}';
+        log?.call('✂️ تقليص حجم الطلب وإعادة المحاولة…');
+      }
+    }
+    throw last ?? AppError('فشل الاتصال بالذكاء الاصطناعي.');
   }
 
   // ── الربط السريع بضغطة واحدة: OpenRouter OAuth (PKCE + استقبال محلي على الهاتف) ──
@@ -352,9 +441,7 @@ class Session extends ChangeNotifier {
     if (res.statusCode != 200 || key.isEmpty) {
       throw AppError(res.statusCode == 403 ? 'انتهت صلاحية الكود. أعد المحاولة.' : 'فشل الربط مع OpenRouter (${res.statusCode}).');
     }
-    provider = 'openrouter';
-    aiKey = key;
-    aiModel = '';
+    _remember('openrouter', key, '');
     aiOk = true;
     await _persist();
     notifyListeners();
@@ -366,12 +453,76 @@ class Session extends ChangeNotifier {
     if (k.isEmpty) throw AppError('الصق مفتاح API أولًا.');
     final t = await _call(prov: prov, key: k, model: model, system: 'Reply with exactly: OK', prompt: 'ping');
     if (t.trim().isEmpty) throw AppError('الذكاء الاصطناعي لم يرد.');
-    provider = prov;
-    aiKey = k;
-    aiModel = model.trim();
+    _remember(prov, k, model.trim());
     aiOk = true;
     await _persist();
     notifyListeners();
+  }
+
+  Future<int> _keyStatus(String prov, String key) async {
+    try {
+      final Uri u;
+      final Map<String, String> h;
+      switch (prov) {
+        case 'openrouter':
+          u = Uri.parse('https://openrouter.ai/api/v1/auth/key');
+          h = {'Authorization': 'Bearer $key'};
+        case 'groq':
+          u = Uri.parse('https://api.groq.com/openai/v1/models');
+          h = {'Authorization': 'Bearer $key'};
+        case 'openai':
+          u = Uri.parse('https://api.openai.com/v1/models');
+          h = {'Authorization': 'Bearer $key'};
+        case 'anthropic':
+          u = Uri.parse('https://api.anthropic.com/v1/models');
+          h = {'x-api-key': key, 'anthropic-version': '2023-06-01'};
+        default:
+          u = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models');
+          h = {'x-goog-api-key': key};
+      }
+      final r = await http.get(u, headers: h).timeout(const Duration(seconds: 15));
+      return r.statusCode;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// فحص تلقائي لصلاحية توكن GitHub ومفاتيح الذكاء الاصطناعي عند التشغيل.
+  Future<void> validate() async {
+    var changed = false;
+    if (token.isNotEmpty) {
+      try {
+        final r = await http.get(Uri.parse('https://api.github.com/user'), headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/vnd.github+json',
+        }).timeout(const Duration(seconds: 15));
+        if (r.statusCode == 401) {
+          token = '';
+          login = '';
+          error = 'انتهت صلاحية توكن GitHub. سجّل الدخول من جديد.';
+          changed = true;
+        }
+      } catch (_) {}
+    }
+    for (final e in keys.entries.toList()) {
+      final st = await _keyStatus(e.key, e.value);
+      if (st == 401 || st == 403 || (e.key == 'gemini' && st == 400)) {
+        keys.remove(e.key);
+        models.remove(e.key);
+        if (provider == e.key) {
+          provider = keys.isNotEmpty ? keys.keys.first : provider;
+          aiKey = keys[provider] ?? '';
+          aiModel = models[provider] ?? '';
+        }
+        if (aiKey.isEmpty) aiOk = false;
+        error = 'مفتاح ${kProviders[e.key]} غير صالح وتم حذفه. أضف مفتاحًا جديدًا.';
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _persist();
+      notifyListeners();
+    }
   }
 
   Future<void> logout() async {
@@ -381,8 +532,33 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _remember(String prov, String key, String model) {
+    keys.remove(prov);
+    keys[prov] = key;
+    models[prov] = model;
+    provider = prov;
+    aiKey = key;
+    aiModel = model;
+  }
+
   Future<void> resetAi() async {
+    aiOk = false;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> continueSaved() async {
+    if (aiKey.isEmpty) return;
+    aiOk = true;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> clearKeys() async {
+    keys.clear();
+    models.clear();
     aiKey = '';
+    aiModel = '';
     aiOk = false;
     await _persist();
     notifyListeners();
@@ -681,6 +857,70 @@ RULES:
 - Always finish with @@@END@@@.
 ''';
 
+
+class _Plan {
+  Map<String, dynamic> meta = {};
+  List<(String, String)> files = [];
+  List<String> deletes = [];
+}
+
+_Plan? parsePlan(String text, {required bool needMain}) {
+  final p = _Plan();
+  final m = RegExp(r'@@@META@@@([\s\S]*?)(?=@@@(?:PLAN|DELETE|END)|$)').firstMatch(text);
+  if (m != null) {
+    try {
+      p.meta = Map<String, dynamic>.from(jsonDecode(_cleanCode(m.group(1)!)) as Map);
+    } catch (_) {}
+  }
+  final seen = <String>{};
+  final fre = RegExp(r'^[ \t]*[-*]?[ \t]*(lib/[A-Za-z0-9_/\-]+\.dart)(?:[ \t]*[|:\-–—][ \t]*(.*))?[ \t]*$', multiLine: true);
+  for (final x in fre.allMatches(text)) {
+    final path = x.group(1)!;
+    if (!path.contains('..') && seen.add(path)) p.files.add((path, (x.group(2) ?? '').trim()));
+  }
+  for (final x in RegExp(r'^@@@DELETE[ \t]+([^@\r\n]+?)[ \t]*@@@', multiLine: true).allMatches(text)) {
+    final d = x.group(1)!.trim();
+    if (_pathOk.hasMatch(d)) p.deletes.add(d);
+  }
+  if (needMain && !seen.contains('lib/main.dart')) p.files.insert(0, ('lib/main.dart', 'app entry point'));
+  if (p.files.isEmpty) return null;
+  if (p.files.length > 8) p.files = p.files.sublist(0, 8);
+  return p;
+}
+
+const String kPlanSystem = r'''
+You are a senior Flutter engineer (Flutter 3.27.4, Dart 3.6, Material 3). Plan an Android app. Do NOT write code.
+OUTPUT FORMAT (strict, plain text, no fences, no commentary):
+@@@META@@@
+{"name":"short app name in the user's language","color":"#RRGGBB","permissions":["INTERNET"],"dependencies":["http"],"summary":"one short line"}
+@@@PLAN@@@
+lib/main.dart | what it contains
+lib/other.dart | what it contains
+@@@DELETE lib/old.dart@@@
+@@@END@@@
+RULES:
+- 1 to 6 files, only under lib/ ending in .dart; lib/main.dart is the entry point. Fewer, compact files are better.
+- Allowed dependencies: http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus. Allowed permissions: INTERNET, ACCESS_NETWORK_STATE, VIBRATE, WAKE_LOCK, POST_NOTIFICATIONS, CAMERA.
+- When CURRENT FILES are given, list ONLY the files that must change or be created, plus @@@DELETE lines for removed files.
+- When a BUILD LOG is given, list the files that must change to fix the root cause.
+- Every feature must really work. If the user writes Arabic, the UI is Arabic and RTL.
+''';
+
+const String kFileSystem = r'''
+You are a senior Flutter engineer writing ONE complete Dart file of an Android app (Flutter 3.27.4, Dart 3.6, null-safety, Material 3, package name forged_app).
+OUTPUT FORMAT (strict, plain text, no markdown fences, no commentary):
+@@@FILE <path>@@@
+<entire file content>
+@@@END@@@
+RULES:
+- Output only the requested file, complete and compilable. Never partial code or placeholders/TODO.
+- Allowed packages: http, shared_preferences, url_launcher, path_provider, sqflite, image_picker, share_plus (only those listed as available). Import sibling files with package:forged_app/<file>.dart and use the exact class/function names of the already written files.
+- No assets, no fake URLs, Material Icons only, handle loading/error/no-internet states, keep the code compact.
+- If the user writes Arabic, all UI text is Arabic and the app is RTL: in MaterialApp use builder: (context, child) => Directionality(textDirection: TextDirection.rtl, child: child!). Do not set locale.
+- lib/main.dart must define main() and the root app widget.
+- Always finish with @@@END@@@.
+''';
+
 class Gen {
   Map<String, dynamic> meta = {};
   Map<String, String> files = {};
@@ -768,6 +1008,8 @@ class Job extends ChangeNotifier {
   String? notice;
   String? failLog;
   double? progress;
+  int stage = 0;
+  static const stages = ['المستودع', 'التخطيط', 'كتابة الكود', 'الرفع', 'البناء', 'التنزيل'];
 
   void log(String s) {
     logs.add(s);
@@ -819,6 +1061,7 @@ class Job extends ChangeNotifier {
   }
 
   Future<void> _createRepo() async {
+    stage = 1;
     log('📦 إنشاء مستودع GitHub…');
     final r = Random.secure();
     for (var i = 0; i < 3; i++) {
@@ -842,28 +1085,7 @@ class Job extends ChangeNotifier {
       log('📂 قراءة ملفات التطبيق الحالية…');
       current = await GH.readCode(p.repo, p.branch);
     }
-    final prompt = StringBuffer();
-    if (current.isNotEmpty) {
-      prompt.writeln('CURRENT FILES:');
-      current.forEach((k, v) {
-        prompt.writeln('@@@FILE $k@@@');
-        prompt.writeln(v);
-      });
-      prompt.writeln('@@@END@@@\n');
-    }
-    prompt.writeln(current.isEmpty ? 'NEW APP REQUEST:' : 'CHANGE REQUEST (apply it to the current app):');
-    prompt.writeln(request);
-    if (err != null) {
-      prompt.writeln('\nBUILD LOG of the last failed build (fix the root cause):');
-      prompt.writeln(err);
-    }
-    Gen? gen;
-    for (var i = 0; i < 2 && gen == null; i++) {
-      final text = await Session.i.ai(system: kSystem, prompt: prompt.toString());
-      gen = parseGen(text, needMain: current.isEmpty);
-      if (gen == null && i == 0) log('↻ الرد كان ناقصًا، إعادة المحاولة…');
-    }
-    if (gen == null) throw AppError('الذكاء الاصطناعي أعاد ردًا غير مكتمل. حاول مرة أخرى.');
+    final gen = await _generate(request, err, current);
 
     final meta = gen.meta;
     final name = (meta['name'] ?? '').toString().trim();
@@ -892,15 +1114,146 @@ class Job extends ChangeNotifier {
     };
     final dels = gen.deletes.where(current.containsKey).toList();
     final summary = (meta['summary'] ?? 'update').toString().replaceAll(RegExp(r'[\r\n]+'), ' ');
-    log('⬆️ رفع الملفات إلى GitHub (${files.length} ملف)…');
+    stage = 4;
+    log('⬆️ المرحلة 3: رفع الملفات وملف GitHub Actions (${files.length} ملف)…');
     final sha = await GH.push(p.repo, p.branch, files, dels, 'AppForge: ${summary.clip(80)}');
     p.sha = sha;
     _save();
     return sha;
   }
 
+
+  Future<Gen> _generate(String request, String? err, Map<String, String> current) async {
+    const bigModel = false;
+    if (bigModel) {
+      final prompt = StringBuffer();
+      if (current.isNotEmpty) {
+        prompt.writeln('CURRENT FILES:');
+        current.forEach((k, v) {
+          prompt.writeln('@@@FILE $k@@@');
+          prompt.writeln(v);
+        });
+        prompt.writeln('@@@END@@@\n');
+      }
+      prompt.writeln(current.isEmpty ? 'NEW APP REQUEST:' : 'CHANGE REQUEST (apply it to the current app):');
+      prompt.writeln(request);
+      if (err != null) {
+        prompt.writeln('\nBUILD LOG of the last failed build (fix the root cause):');
+        prompt.writeln(err);
+      }
+      try {
+        final text = await Session.i.ai(system: kSystem, prompt: prompt.toString(), log: log);
+        final g = parseGen(text, needMain: current.isEmpty);
+        if (g != null) return g;
+        log('↻ الرد كان ناقصًا، التوليد على دفعات صغيرة…');
+      } on AppError catch (e) {
+        if (e.code != 400 && e.code != 413) rethrow;
+        log('↻ الطلب كبير، التوليد على دفعات صغيرة…');
+      }
+    }
+    return _generateBatched(request, err, current);
+  }
+
+  static String _brief(String v, int lines) {
+    final l = v.split('\n');
+    return l.length <= lines ? v : '${l.take(lines).join('\n')}\n// … (${l.length - lines} more lines)';
+  }
+
+  Future<Gen> _generateBatched(String request, String? err, Map<String, String> current) async {
+    stage = 2;
+    log('🗂️ المرحلة 1: هيكل المشروع وملفات الإعداد…');
+    final pc = StringBuffer();
+    if (current.isNotEmpty) {
+      pc.writeln('CURRENT FILES (abbreviated):');
+      var budget = 9000;
+      current.forEach((k, v) {
+        final b = _brief(v, 25);
+        if (budget <= 0) {
+          pc.writeln('@@@FILE $k@@@ (omitted)');
+          return;
+        }
+        budget -= b.length;
+        pc.writeln('@@@FILE $k@@@\n$b');
+      });
+      pc.writeln('@@@END@@@\n');
+    }
+    pc.writeln(current.isEmpty ? 'NEW APP REQUEST:' : 'CHANGE REQUEST:');
+    pc.writeln(request);
+    if (err != null) pc.writeln('\nBUILD LOG of the last failed build:\n${err.clip(3500)}');
+    _Plan? plan;
+    for (var i = 0; i < 2 && plan == null; i++) {
+      final t = await Session.i.ai(system: kPlanSystem, prompt: pc.toString(), log: log);
+      plan = parsePlan(t, needMain: current.isEmpty);
+    }
+    if (plan == null) throw AppError('تعذّر تخطيط الملفات. حاول مرة أخرى.');
+    final g = Gen()
+      ..meta = plan.meta
+      ..deletes = plan.deletes;
+    final n = plan.files.length;
+    stage = 3;
+    log('🧱 المرحلة 2: الشاشات والمنطق ($n ملفات)…');
+    for (var i = 0; i < n; i++) {
+      final f = plan.files[i];
+      log('🧩 كتابة الملف ${i + 1}/$n: ${f.$1}');
+      String? code;
+      for (var t = 0; t < 2 && code == null; t++) {
+        code = await _genFile(f.$1, f.$2, plan, g.files, current, request, err);
+      }
+      if (code == null) throw AppError('فشل توليد الملف ${f.$1}. حاول مرة أخرى.');
+      g.files[f.$1] = code;
+    }
+    return g;
+  }
+
+  Future<String?> _genFile(String path, String purpose, _Plan plan, Map<String, String> written, Map<String, String> current, String request, String? err) async {
+    final ctx = StringBuffer()
+      ..writeln('APP REQUEST:\n$request\n')
+      ..writeln('FILE PLAN (all files of the app):');
+    for (final f in plan.files) {
+      ctx.writeln('- ${f.$1} | ${f.$2}');
+    }
+    final deps = plan.meta['dependencies'];
+    if (deps is List && deps.isNotEmpty) ctx.writeln('Dependencies available: ${deps.join(', ')}');
+    var budget = 11000;
+    if (current.containsKey(path)) {
+      final v = current[path]!.clip(14000);
+      ctx.writeln('\nCURRENT CONTENT OF $path (modify it, keep what works):\n$v');
+    }
+    written.forEach((k, v) {
+      if (budget <= 0) return;
+      final b = v.length <= 2500 ? v : _brief(v, 40);
+      budget -= b.length;
+      ctx.writeln('\nALREADY WRITTEN $k (use its real class/function names):\n$b');
+    });
+    if (budget > 0) {
+      current.forEach((k, v) {
+        if (k == path || written.containsKey(k) || budget <= 0) return;
+        final b = _brief(v, 25);
+        budget -= b.length;
+        ctx.writeln('\nEXISTING $k:\n$b');
+      });
+    }
+    if (err != null) ctx.writeln('\nBUILD LOG of the last failed build:\n${err.clip(3000)}');
+    ctx.writeln('\nWrite ONLY this file now, complete: $path\nPurpose: $purpose');
+    var out = '';
+    for (var round = 0; round < 6; round++) {
+      final prompt = round == 0
+          ? ctx.toString()
+          : '${ctx.toString()}\n\nYOUR PREVIOUS OUTPUT WAS CUT OFF. Its last part was:\n<<<\n${out.substring(max(0, out.length - 1200))}\n>>>\nContinue from the exact character where it stopped. Output ONLY the remaining text (no repetition, no header, no fences) and finish with @@@END@@@.';
+      out += await Session.i.ai(system: kFileSystem, prompt: prompt, log: log);
+      if (out.contains('@@@END@@@')) break;
+      if (round > 0) log('✂️ الملف طويل، متابعة الكتابة…');
+    }
+    if (!out.contains('@@@END@@@')) return null;
+    var body = out.substring(0, out.indexOf('@@@END@@@'));
+    body = body.replaceFirst(RegExp(r'^\s*@@@FILE[^\n]*@@@[ \t]*\n?'), '');
+    final code = _cleanCode(body);
+    return code.trim().isEmpty ? null : code;
+  }
+
   Future<Map<String, dynamic>> _awaitRun(String sha) async {
-    for (var i = 0; i < 24; i++) {
+    stage = 5;
+    for (var i = 0; i < 60; i++) {
       final r = await GH.runFor(p.repo, sha);
       if (r != null) return r;
       await Future.delayed(const Duration(seconds: 5));
@@ -930,15 +1283,16 @@ class Job extends ChangeNotifier {
       } on AppError {
         rethrow;
       } catch (_) {
-        if (++fails > 6) rethrow;
+        if (++fails > 40) rethrow;
       }
-      if (DateTime.now().difference(t0).inMinutes > 30) throw AppError('استغرق البناء وقتًا طويلًا جدًا.');
+      if (DateTime.now().difference(t0).inMinutes > 45) throw AppError('استغرق البناء وقتًا طويلًا جدًا.');
       await Future.delayed(const Duration(seconds: 8));
     }
   }
 
   Future<void> _getApk(Map<String, dynamic> run) async {
     final n = run['run_number'] as int;
+    stage = 6;
     log('📥 تنزيل ملف APK…');
     dynamic rel;
     for (var i = 0; i < 6 && rel == null; i++) {
