@@ -245,7 +245,7 @@ class _SetupState extends State<SetupScreen> {
             onSelectionChanged: (v) => setState(() => _prov = v.first),
           ),
           const SizedBox(height: 12),
-          TextField(controller: _key, obscureText: true, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'API Key')),
+          TextField(controller: _key, obscureText: true, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: _prov == 'groq' ? 'gsk_...' : 'API Key')),
           const SizedBox(height: 10),
           TextField(controller: _model, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: 'الموديل (اختياري) — ${kDefaultModels[_prov]}')),
           const SizedBox(height: 12),
@@ -255,7 +255,9 @@ class _SetupState extends State<SetupScreen> {
                 ? 'https://aistudio.google.com/apikey'
                 : _prov == 'openai'
                     ? 'https://platform.openai.com/api-keys'
-                    : 'https://console.anthropic.com/settings/keys'),
+                    : _prov == 'groq'
+                        ? 'https://console.groq.com/keys'
+                        : 'https://console.anthropic.com/settings/keys'),
             child: const Text('الحصول على مفتاح'),
           ),
           TextButton(onPressed: s.logout, child: const Text('تغيير حساب GitHub')),

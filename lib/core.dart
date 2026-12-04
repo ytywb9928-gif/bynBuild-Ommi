@@ -35,11 +35,12 @@ String errText(Object e) {
 /// Client ID لتطبيق GitHub OAuth (يجب تفعيل Device Flow فيه). اتركه فارغًا ليُدخله المستخدم من الشاشة.
 const String kDefaultClientId = '';
 
-const kProviders = <String, String>{'gemini': 'Gemini', 'openai': 'OpenAI', 'anthropic': 'Anthropic'};
+const kProviders = <String, String>{'gemini': 'Gemini', 'openai': 'OpenAI', 'anthropic': 'Anthropic', 'groq': 'Groq'};
 const kDefaultModels = <String, String>{
   'gemini': 'gemini-3.5-flash',
   'openai': 'gpt-4.1',
   'anthropic': 'claude-sonnet-5-5',
+  'groq': 'llama-3.3-70b-versatile',
 };
 
 class DeviceCode {
@@ -243,9 +244,9 @@ class Session extends ChangeNotifier {
       }
       return parts.where((p) => p is Map && p['thought'] != true).map((p) => ((p as Map)['text'] ?? '').toString()).join();
     }
-    if (prov == 'openai') {
+    if (prov == 'openai' || prov == 'groq') {
       final j = await post(
-        Uri.parse('https://api.openai.com/v1/chat/completions'),
+        Uri.parse(prov == 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions'),
         {'authorization': 'Bearer $key'},
         {
           'model': m,
