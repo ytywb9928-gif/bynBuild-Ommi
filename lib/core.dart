@@ -220,7 +220,7 @@ class Session extends ChangeNotifier {
       if (res.statusCode >= 400) {
         final e = j['error'];
         final msg = (e is Map ? e['message'] : e)?.toString() ?? 'HTTP ${res.statusCode}';
-        throw AppError('الذكاء الاصطناعي: $msg', auth: res.statusCode == 401 || res.statusCode == 403 || res.statusCode == 400 && msg.toLowerCase().contains('api key'), code: res.statusCode);
+        throw AppError('الذكاء الاصطناعي: $msg', auth: res.statusCode == 401 || res.statusCode == 403 || (res.statusCode == 400 && msg.toLowerCase().contains('api key')), code: res.statusCode);
       }
       return j;
     }
@@ -236,8 +236,12 @@ class Session extends ChangeNotifier {
         },
       );
       final cands = j['candidates'];
-      final parts = (cands is List && cands.isNotEmpty ? (cands[0]['content']?['parts']) : null) as List? ?? [];
-      return parts.where((p) => p['thought'] != true).map((p) => (p['text'] ?? '').toString()).join();
+      List parts = [];
+      if (cands is List && cands.isNotEmpty) {
+        final content = (cands[0] as Map)['content'];
+        if (content is Map && content['parts'] is List) parts = content['parts'] as List;
+      }
+      return parts.where((p) => p is Map && p['thought'] != true).map((p) => ((p as Map)['text'] ?? '').toString()).join();
     }
     if (prov == 'openai') {
       final j = await post(
@@ -252,7 +256,11 @@ class Session extends ChangeNotifier {
         },
       );
       final ch = j['choices'];
-      return (ch is List && ch.isNotEmpty ? ch[0]['message']?['content'] : null)?.toString() ?? '';
+      if (ch is List && ch.isNotEmpty) {
+        final msg = (ch[0] as Map)['message'];
+        if (msg is Map && msg['content'] != null) return msg['content'].toString();
+      }
+      return '';
     }
     final j = await post(
       Uri.parse('https://api.anthropic.com/v1/messages'),
@@ -267,7 +275,8 @@ class Session extends ChangeNotifier {
       },
     );
     final cs = j['content'];
-    return (cs is List ? cs.map((c) => (c['text'] ?? '').toString()).join() : '');
+    if (cs is List) return cs.map((c) => (c is Map ? (c['text'] ?? '') : '').toString()).join();
+    return '';
   }
 
   Future<String> ai({required String system, required String prompt}) async {
