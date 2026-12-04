@@ -123,6 +123,7 @@ class _SetupState extends State<SetupScreen> {
   @override
   void dispose() {
     Session.i.cancelDevice();
+    Session.i.cancelQuick();
     _pat.dispose();
     _cid.dispose();
     _key.dispose();
@@ -239,13 +240,18 @@ class _SetupState extends State<SetupScreen> {
       _head('ربط الذكاء الاصطناعي', 'تم الدخول كـ @${s.login}. أضف مفتاح مزوّدك ويُحفظ على هاتفك فقط'),
       Panel(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SegmentedButton<String>(
-            segments: [for (final e in kProviders.entries) ButtonSegment(value: e.key, label: Text(e.value))],
-            selected: {_prov},
-            onSelectionChanged: (v) => setState(() => _prov = v.first),
-          ),
+          GradButton(label: 'ربط سريع بضغطة واحدة (OpenRouter)', icon: Icons.bolt, loading: _busy == 'quick', onTap: _busy != null ? null : () => _run('quick', s.quickOpenRouter)),
+          const SizedBox(height: 4),
+          const Text('يفتح OpenRouter للموافقة ثم يعيدك تلقائيًا دون نسخ أي مفتاح. يُخصم الاستخدام من رصيدك في OpenRouter.', style: TextStyle(color: kMuted, fontSize: 12), textAlign: TextAlign.center),
+          const Divider(height: 28),
+          const Text('أو أدخل مفتاحًا مباشرة', style: TextStyle(color: kMuted)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            for (final e in kProviders.entries)
+              ChoiceChip(label: Text(e.value), selected: _prov == e.key, onSelected: (_) => setState(() => _prov = e.key)),
+          ]),
           const SizedBox(height: 12),
-          TextField(controller: _key, obscureText: true, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: _prov == 'groq' ? 'gsk_...' : 'API Key')),
+          TextField(controller: _key, obscureText: true, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: _prov == 'groq' ? 'gsk_...' : _prov == 'openrouter' ? 'sk-or-...' : 'API Key')),
           const SizedBox(height: 10),
           TextField(controller: _model, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: 'الموديل (اختياري) — ${kDefaultModels[_prov]}')),
           const SizedBox(height: 12),
@@ -257,7 +263,9 @@ class _SetupState extends State<SetupScreen> {
                     ? 'https://platform.openai.com/api-keys'
                     : _prov == 'groq'
                         ? 'https://console.groq.com/keys'
-                        : 'https://console.anthropic.com/settings/keys'),
+                        : _prov == 'openrouter'
+                            ? 'https://openrouter.ai/settings/keys'
+                            : 'https://console.anthropic.com/settings/keys'),
             child: const Text('الحصول على مفتاح'),
           ),
           TextButton(onPressed: s.logout, child: const Text('تغيير حساب GitHub')),

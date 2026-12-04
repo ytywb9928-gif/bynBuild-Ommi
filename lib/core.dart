@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
@@ -35,12 +36,13 @@ String errText(Object e) {
 /// Client ID لتطبيق GitHub OAuth (يجب تفعيل Device Flow فيه). اتركه فارغًا ليُدخله المستخدم من الشاشة.
 const String kDefaultClientId = '';
 
-const kProviders = <String, String>{'gemini': 'Gemini', 'openai': 'OpenAI', 'anthropic': 'Anthropic', 'groq': 'Groq'};
+const kProviders = <String, String>{'gemini': 'Gemini', 'openai': 'OpenAI', 'anthropic': 'Anthropic', 'groq': 'Groq', 'openrouter': 'OpenRouter'};
 const kDefaultModels = <String, String>{
   'gemini': 'gemini-3.5-flash',
   'openai': 'gpt-4.1',
   'anthropic': 'claude-sonnet-5-5',
   'groq': 'llama-3.3-70b-versatile',
+  'openrouter': 'openrouter/auto',
 };
 
 class DeviceCode {
@@ -244,9 +246,13 @@ class Session extends ChangeNotifier {
       }
       return parts.where((p) => p is Map && p['thought'] != true).map((p) => ((p as Map)['text'] ?? '').toString()).join();
     }
-    if (prov == 'openai' || prov == 'groq') {
+    if (prov == 'openai' || prov == 'groq' || prov == 'openrouter') {
       final j = await post(
-        Uri.parse(prov == 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions'),
+        Uri.parse(prov == 'groq'
+            ? 'https://api.groq.com/openai/v1/chat/completions'
+            : prov == 'openrouter'
+                ? 'https://openrouter.ai/api/v1/chat/completions'
+                : 'https://api.openai.com/v1/chat/completions'),
         {'authorization': 'Bearer $key'},
         {
           'model': m,
@@ -283,6 +289,75 @@ class Session extends ChangeNotifier {
   Future<String> ai({required String system, required String prompt}) async {
     if (aiKey.isEmpty) throw AppError('أضف مفتاح الذكاء الاصطناعي أولًا.', auth: true);
     return await _call(prov: provider, key: aiKey, model: aiModel, system: system, prompt: prompt);
+  }
+
+  // ── الربط السريع بضغطة واحدة: OpenRouter OAuth (PKCE + استقبال محلي على الهاتف) ──
+  HttpServer? _srv;
+
+  static String _rand(int n) {
+    const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+    final r = Random.secure();
+    return List.generate(n, (_) => a[r.nextInt(a.length)]).join();
+  }
+
+  Future<void> cancelQuick() async {
+    final s = _srv;
+    _srv = null;
+    try {
+      await s?.close(force: true);
+    } catch (_) {}
+  }
+
+  Future<void> quickOpenRouter() async {
+    error = null;
+    await cancelQuick();
+    final v = _rand(64);
+    final ch = base64Url.encode(sha256.convert(ascii.encode(v)).bytes).replaceAll('=', '');
+    final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _srv = srv;
+    final cb = 'http://localhost:${srv.port}/callback';
+    final u = Uri.https('openrouter.ai', '/auth', {'callback_url': cb, 'code_challenge': ch, 'code_challenge_method': 'S256'});
+    String? code;
+    try {
+      final ok = await launchUrl(u, mode: LaunchMode.externalApplication);
+      if (!ok) throw AppError('تعذّر فتح المتصفح.');
+      await for (final req in srv.timeout(const Duration(minutes: 5))) {
+        final c = req.uri.path == '/callback' ? req.uri.queryParameters['code'] : null;
+        req.response.headers.contentType = ContentType('text', 'html', charset: 'utf-8');
+        if (c != null && c.isNotEmpty) {
+          req.response.write('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body dir="rtl" style="font-family:sans-serif;text-align:center;padding:60px 20px;background:#080b24;color:#fff"><h2>تم الربط ✅</h2><p>ارجع الآن إلى تطبيق AppForge.</p></body></html>');
+          await req.response.close();
+          code = c;
+          break;
+        }
+        req.response.statusCode = 404;
+        await req.response.close();
+      }
+    } on TimeoutException {
+      throw AppError('انتهت مهلة الربط. أعد المحاولة.');
+    } finally {
+      await cancelQuick();
+    }
+    if (code == null) throw AppError('تم إلغاء الربط.');
+    final res = await http
+        .post(Uri.parse('https://openrouter.ai/api/v1/auth/keys'),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({'code': code, 'code_verifier': v, 'code_challenge_method': 'S256'}))
+        .timeout(const Duration(seconds: 30));
+    dynamic j;
+    try {
+      j = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {}
+    final key = (j is Map ? j['key'] : null)?.toString() ?? '';
+    if (res.statusCode != 200 || key.isEmpty) {
+      throw AppError(res.statusCode == 403 ? 'انتهت صلاحية الكود. أعد المحاولة.' : 'فشل الربط مع OpenRouter (${res.statusCode}).');
+    }
+    provider = 'openrouter';
+    aiKey = key;
+    aiModel = '';
+    aiOk = true;
+    await _persist();
+    notifyListeners();
   }
 
   /// يختبر المفتاح فعليًا ثم يحفظه محليًا على الهاتف.
