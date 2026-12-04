@@ -1,6 +1,3 @@
-import 'dart:async';
-
-import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -14,35 +11,8 @@ Future<void> main() async {
   runApp(const AppForgeApp());
 }
 
-class AppForgeApp extends StatefulWidget {
+class AppForgeApp extends StatelessWidget {
   const AppForgeApp({super.key});
-  @override
-  State<AppForgeApp> createState() => _AppForgeAppState();
-}
-
-class _AppForgeAppState extends State<AppForgeApp> {
-  StreamSubscription<Uri>? _sub;
-
-  @override
-  void initState() {
-    super.initState();
-    _initLinks();
-  }
-
-  Future<void> _initLinks() async {
-    final links = AppLinks();
-    _sub = links.uriLinkStream.listen((u) => Session.i.handleLink(u));
-    try {
-      final u = await links.getInitialLink();
-      if (u != null) Session.i.handleLink(u);
-    } catch (_) {}
-  }
-
-  @override
-  void dispose() {
-    _sub?.cancel();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {

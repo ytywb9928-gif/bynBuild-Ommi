@@ -1,7 +1,10 @@
 {
   "name": "AppForge",
   "color": "#6d4aff",
-  "permissions": ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_INSTALL_PACKAGES"],
-  "deeplink": "appforge",
+  "permissions": [
+    "INTERNET",
+    "ACCESS_NETWORK_STATE",
+    "REQUEST_INSTALL_PACKAGES"
+  ],
   "queries": true
 }

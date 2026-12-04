@@ -24,15 +24,6 @@ t = re.sub(r'android:label="[^"]*"', 'android:label="%s"' % escape(name, {'"': '
 lines = ''.join('    <uses-permission android:name="android.permission.%s"/>\n' % p
                 for p in perms if 'android.permission.%s"' % p not in t)
 t = t.replace('<application', lines + '    <application', 1)
-scheme = cfg.get('deeplink')
-if scheme:
-    flt = ('        <intent-filter>\n'
-           '            <action android:name="android.intent.action.VIEW"/>\n'
-           '            <category android:name="android.intent.category.DEFAULT"/>\n'
-           '            <category android:name="android.intent.category.BROWSABLE"/>\n'
-           '            <data android:scheme="%s" android:host="auth"/>\n'
-           '        </intent-filter>\n    ' % scheme)
-    t = t.replace('</activity>', flt + '</activity>', 1)
 if cfg.get('queries') and '</queries>' in t:
     q = ('    <intent>\n'
          '            <action android:name="android.intent.action.VIEW"/>\n'

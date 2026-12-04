@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
@@ -32,155 +31,259 @@ String errText(Object e) {
   return 'حدث خطأ غير متوقع: $e';
 }
 
-// ───────────────────────── الجلسة (الربط) ─────────────────────────
+// ───────────────────────── الجلسة (الدخول + الذكاء الاصطناعي محليًا) ─────────────────────────
+/// Client ID لتطبيق GitHub OAuth (يجب تفعيل Device Flow فيه). اتركه فارغًا ليُدخله المستخدم من الشاشة.
+const String kDefaultClientId = '';
+
+const kProviders = <String, String>{'gemini': 'Gemini', 'openai': 'OpenAI', 'anthropic': 'Anthropic'};
+const kDefaultModels = <String, String>{
+  'gemini': 'gemini-3.5-flash',
+  'openai': 'gpt-4.1',
+  'anthropic': 'claude-sonnet-5-5',
+};
+
+class DeviceCode {
+  final String deviceCode, userCode, uri;
+  final int interval, expiresIn;
+  DeviceCode(this.deviceCode, this.userCode, this.uri, this.interval, this.expiresIn);
+}
+
 class Session extends ChangeNotifier {
   Session._();
   static final Session i = Session._();
 
   late SharedPreferences prefs;
-  String bridge = '', token = '', login = '', aiName = '';
+  String token = '', login = '', clientId = '';
+  String provider = 'gemini', aiKey = '', aiModel = '';
   bool aiOk = false;
   String? error;
-  String? _lastCode;
+  bool _cancel = false;
 
-  bool get ready => bridge.isNotEmpty && token.isNotEmpty && aiOk;
+  bool get ready => token.isNotEmpty && aiOk && aiKey.isNotEmpty;
+  String get aiName => kProviders[provider] ?? provider;
+  String get effectiveClientId => clientId.trim().isNotEmpty ? clientId.trim() : kDefaultClientId;
 
   Future<void> load() async {
     prefs = await SharedPreferences.getInstance();
-    bridge = prefs.getString('bridge') ?? '';
     token = prefs.getString('token') ?? '';
     login = prefs.getString('login') ?? '';
-    aiName = prefs.getString('aiName') ?? '';
+    clientId = prefs.getString('clientId') ?? '';
+    provider = prefs.getString('provider') ?? 'gemini';
+    if (!kProviders.containsKey(provider)) provider = 'gemini';
+    aiKey = prefs.getString('aiKey') ?? '';
+    aiModel = prefs.getString('aiModel') ?? '';
     aiOk = prefs.getBool('aiOk') ?? false;
   }
 
   Future<void> _persist() async {
-    await prefs.setString('bridge', bridge);
     await prefs.setString('token', token);
     await prefs.setString('login', login);
-    await prefs.setString('aiName', aiName);
+    await prefs.setString('clientId', clientId);
+    await prefs.setString('provider', provider);
+    await prefs.setString('aiKey', aiKey);
+    await prefs.setString('aiModel', aiModel);
     await prefs.setBool('aiOk', aiOk);
   }
 
-  static String normalize(String raw) {
-    var s = raw.trim();
-    if (s.isEmpty) return '';
-    if (!s.startsWith('http://') && !s.startsWith('https://')) s = 'https://$s';
-    while (s.endsWith('/')) {
-      s = s.substring(0, s.length - 1);
-    }
-    return s;
+  Future<void> setClientId(String v) async {
+    clientId = v.trim();
+    await _persist();
+    notifyListeners();
   }
 
-  /// الخطوة 1: فحص موقع الربط وحفظه.
-  Future<void> setBridge(String raw) async {
-    final url = normalize(raw);
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.host.isEmpty) throw AppError('اكتب رابطًا صحيحًا لموقع الربط.');
-    final res = await http.get(Uri.parse('$url/health')).timeout(const Duration(seconds: 20));
+  // ── GitHub Device Flow ──
+  Future<DeviceCode> startDevice() async {
+    error = null;
+    _cancel = false;
+    final cid = effectiveClientId;
+    if (cid.isEmpty) {
+      throw AppError('أدخل GitHub Client ID أولًا (من إعدادات «Client ID» أسفل الشاشة) أو استخدم الدخول بالكود.');
+    }
+    final res = await http
+        .post(Uri.parse('https://github.com/login/device/code'),
+            headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+            body: jsonEncode({'client_id': cid, 'scope': 'repo workflow'}))
+        .timeout(const Duration(seconds: 30));
     dynamic j;
     try {
       j = jsonDecode(utf8.decode(res.bodyBytes));
     } catch (_) {
-      throw AppError('هذا الرابط ليس موقع ربط AppForge.');
+      throw AppError('رد غير مفهوم من GitHub (${res.statusCode}).');
     }
-    if (j is! Map || j['app'] != 'appforge-bridge') throw AppError('هذا الرابط ليس موقع ربط AppForge.');
-    if (j['github'] != true) throw AppError('موقع الربط لم يُضبط فيه GitHub OAuth بعد.');
-    final ai = (j['ai'] ?? '').toString();
-    if (ai.isEmpty) throw AppError('موقع الربط لم يُضبط فيه مزوّد الذكاء الاصطناعي بعد.');
-    if (url != bridge) {
-      token = '';
-      login = '';
-      aiOk = false;
+    if (j is! Map || j['device_code'] == null) {
+      final e = (j is Map ? (j['error_description'] ?? j['error']) : null)?.toString() ?? 'فشل بدء الدخول.';
+      throw AppError('GitHub: $e\nتأكد أن Device Flow مفعّل في إعدادات تطبيق OAuth.');
     }
-    bridge = url;
-    aiName = ai;
+    return DeviceCode(
+      j['device_code'].toString(),
+      j['user_code'].toString(),
+      (j['verification_uri'] ?? 'https://github.com/login/device').toString(),
+      (j['interval'] as num?)?.toInt() ?? 5,
+      (j['expires_in'] as num?)?.toInt() ?? 900,
+    );
+  }
+
+  void cancelDevice() => _cancel = true;
+
+  /// ينتظر موافقة المستخدم في المتصفح ثم يحفظ التوكن تلقائيًا.
+  Future<void> pollDevice(DeviceCode d) async {
+    var wait = d.interval < 5 ? 5 : d.interval;
+    final end = DateTime.now().add(Duration(seconds: d.expiresIn));
+    while (DateTime.now().isBefore(end)) {
+      await Future.delayed(Duration(seconds: wait));
+      if (_cancel) throw AppError('تم إلغاء الدخول.');
+      http.Response res;
+      try {
+        res = await http
+            .post(Uri.parse('https://github.com/login/oauth/access_token'),
+                headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'client_id': effectiveClientId,
+                  'device_code': d.deviceCode,
+                  'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+                }))
+            .timeout(const Duration(seconds: 30));
+      } on SocketException {
+        continue;
+      } on TimeoutException {
+        continue;
+      } on http.ClientException {
+        continue;
+      }
+      dynamic j;
+      try {
+        j = jsonDecode(utf8.decode(res.bodyBytes));
+      } catch (_) {
+        continue;
+      }
+      if (j is! Map) continue;
+      final t = j['access_token']?.toString();
+      if (t != null && t.isNotEmpty) {
+        await _acceptToken(t);
+        return;
+      }
+      switch (j['error']) {
+        case 'authorization_pending':
+          break;
+        case 'slow_down':
+          wait += 5;
+          break;
+        case 'expired_token':
+          throw AppError('انتهت صلاحية الكود. أعد المحاولة.');
+        case 'access_denied':
+          throw AppError('تم رفض الطلب من GitHub.');
+        default:
+          throw AppError('GitHub: ${j['error_description'] ?? j['error'] ?? 'خطأ'}');
+      }
+    }
+    throw AppError('انتهت صلاحية الكود. أعد المحاولة.');
+  }
+
+  /// الدخول بتوكن شخصي (PAT).
+  Future<void> loginWithToken(String raw) async {
+    final t = raw.trim();
+    if (t.isEmpty) throw AppError('الصق التوكن أولًا.');
+    await _acceptToken(t);
+  }
+
+  Future<void> _acceptToken(String t) async {
+    final res = await http.get(Uri.parse('https://api.github.com/user'), headers: {
+      'Authorization': 'Bearer $t',
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    }).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401) throw AppError('التوكن غير صالح أو منتهي.');
+    if (res.statusCode != 200) throw AppError('تعذّر التحقق من الحساب (${res.statusCode}).');
+    final j = jsonDecode(utf8.decode(res.bodyBytes));
+    final l = (j is Map ? j['login'] : null)?.toString() ?? '';
+    if (l.isEmpty) throw AppError('تعذّر قراءة حساب GitHub.');
+    token = t;
+    login = l;
     error = null;
     await _persist();
     notifyListeners();
   }
 
-  static String _rand(int n) {
-    const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
-    final r = Random.secure();
-    return List.generate(n, (_) => a[r.nextInt(a.length)]).join();
-  }
-
-  /// الخطوة 2: فتح GitHub للسماح (OAuth + PKCE عبر موقع الربط).
-  Future<void> startGithub() async {
-    error = null;
-    final v = _rand(64), s = _rand(24);
-    await prefs.setString('pkce_v', v);
-    await prefs.setString('pkce_s', s);
-    final ch = base64Url.encode(sha256.convert(ascii.encode(v)).bytes).replaceAll('=', '');
-    final u = Uri.parse('$bridge/auth/github').replace(queryParameters: {'challenge': ch, 'state': s});
-    final ok = await launchUrl(u, mode: LaunchMode.externalApplication);
-    if (!ok) throw AppError('تعذّر فتح المتصفح.');
-  }
-
-  /// يُستدعى عند العودة من GitHub عبر appforge://auth?code=...
-  Future<void> handleLink(Uri u) async {
-    if (u.scheme != 'appforge' || u.host != 'auth') return;
-    final err = u.queryParameters['error'];
-    if (err != null) {
-      error = 'رفض GitHub الطلب: $err';
-      notifyListeners();
-      return;
-    }
-    final code = u.queryParameters['code'];
-    if (code == null || code == _lastCode) return;
-    _lastCode = code;
-    if (u.queryParameters['state'] != prefs.getString('pkce_s')) {
-      error = 'فشل التحقق الأمني من الربط. أعد المحاولة.';
-      notifyListeners();
-      return;
-    }
-    try {
-      final res = await http
-          .post(Uri.parse('$bridge/auth/exchange'),
-              headers: {'content-type': 'application/json'},
-              body: jsonEncode({'code': code, 'verifier': prefs.getString('pkce_v') ?? ''}))
-          .timeout(const Duration(seconds: 40));
-      final j = jsonDecode(utf8.decode(res.bodyBytes));
-      if (res.statusCode != 200 || j is! Map || j['token'] == null) {
-        throw AppError((j is Map ? j['error'] : null)?.toString() ?? 'فشل ربط GitHub.');
+  // ── الذكاء الاصطناعي مباشرة من الهاتف ──
+  Future<String> _call({required String prov, required String key, required String model, required String system, required String prompt}) async {
+    final m = model.trim().isEmpty ? kDefaultModels[prov]! : model.trim();
+    const maxTokens = 32000;
+    Future<Map> post(Uri u, Map<String, String> h, Object body) async {
+      final res = await http.post(u, headers: {'content-type': 'application/json', ...h}, body: jsonEncode(body)).timeout(const Duration(minutes: 8));
+      dynamic j;
+      try {
+        j = jsonDecode(utf8.decode(res.bodyBytes));
+      } catch (_) {
+        throw AppError('رد غير مفهوم من $prov (${res.statusCode}).');
       }
-      token = j['token'].toString();
-      login = (j['login'] ?? '').toString();
-      error = null;
-      await prefs.remove('pkce_v');
-      await prefs.remove('pkce_s');
-      await _persist();
-    } catch (e) {
-      error = errText(e);
+      if (j is! Map) throw AppError('رد غير مفهوم من $prov.');
+      if (res.statusCode >= 400) {
+        final e = j['error'];
+        final msg = (e is Map ? e['message'] : e)?.toString() ?? 'HTTP ${res.statusCode}';
+        throw AppError('الذكاء الاصطناعي: $msg', auth: res.statusCode == 401 || res.statusCode == 403 || res.statusCode == 400 && msg.toLowerCase().contains('api key'), code: res.statusCode);
+      }
+      return j;
     }
-    notifyListeners();
+
+    if (prov == 'gemini') {
+      final j = await post(
+        Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent'),
+        {'x-goog-api-key': key},
+        {
+          'systemInstruction': {'parts': [{'text': system}]},
+          'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
+          'generationConfig': {'maxOutputTokens': maxTokens},
+        },
+      );
+      final cands = j['candidates'];
+      final parts = (cands is List && cands.isNotEmpty ? (cands[0]['content']?['parts']) : null) as List? ?? [];
+      return parts.where((p) => p['thought'] != true).map((p) => (p['text'] ?? '').toString()).join();
+    }
+    if (prov == 'openai') {
+      final j = await post(
+        Uri.parse('https://api.openai.com/v1/chat/completions'),
+        {'authorization': 'Bearer $key'},
+        {
+          'model': m,
+          'messages': [
+            {'role': 'system', 'content': system},
+            {'role': 'user', 'content': prompt},
+          ],
+        },
+      );
+      final ch = j['choices'];
+      return (ch is List && ch.isNotEmpty ? ch[0]['message']?['content'] : null)?.toString() ?? '';
+    }
+    final j = await post(
+      Uri.parse('https://api.anthropic.com/v1/messages'),
+      {'x-api-key': key, 'anthropic-version': '2023-06-01'},
+      {
+        'model': m,
+        'max_tokens': maxTokens,
+        'system': system,
+        'messages': [
+          {'role': 'user', 'content': prompt},
+        ],
+      },
+    );
+    final cs = j['content'];
+    return (cs is List ? cs.map((c) => (c['text'] ?? '').toString()).join() : '');
   }
 
-  /// استدعاء الذكاء الاصطناعي عبر موقع الربط.
   Future<String> ai({required String system, required String prompt}) async {
-    final res = await http
-        .post(Uri.parse('$bridge/ai'),
-            headers: {'content-type': 'application/json', 'authorization': 'Bearer $token'},
-            body: jsonEncode({'system': system, 'prompt': prompt}))
-        .timeout(const Duration(minutes: 8));
-    dynamic j;
-    try {
-      j = jsonDecode(utf8.decode(res.bodyBytes));
-    } catch (_) {
-      throw AppError('رد غير مفهوم من موقع الربط (${res.statusCode}).');
-    }
-    if (j is! Map) throw AppError('رد غير مفهوم من موقع الربط.');
-    if (j['error'] != null) {
-      throw AppError('الذكاء الاصطناعي: ${j['error']}', auth: j['auth'] == true);
-    }
-    return (j['text'] ?? '').toString();
+    if (aiKey.isEmpty) throw AppError('أضف مفتاح الذكاء الاصطناعي أولًا.', auth: true);
+    return await _call(prov: provider, key: aiKey, model: aiModel, system: system, prompt: prompt);
   }
 
-  /// الخطوة 3: تفعيل الذكاء الاصطناعي باختبار حقيقي.
-  Future<void> activateAi() async {
-    final t = await ai(system: 'Reply with exactly: OK', prompt: 'ping');
+  /// يختبر المفتاح فعليًا ثم يحفظه محليًا على الهاتف.
+  Future<void> saveAi(String prov, String key, String model) async {
+    final k = key.trim();
+    if (k.isEmpty) throw AppError('الصق مفتاح API أولًا.');
+    final t = await _call(prov: prov, key: k, model: model, system: 'Reply with exactly: OK', prompt: 'ping');
     if (t.trim().isEmpty) throw AppError('الذكاء الاصطناعي لم يرد.');
+    provider = prov;
+    aiKey = k;
+    aiModel = model.trim();
     aiOk = true;
     await _persist();
     notifyListeners();
@@ -189,14 +292,15 @@ class Session extends ChangeNotifier {
   Future<void> logout() async {
     token = '';
     login = '';
-    aiOk = false;
     await _persist();
     notifyListeners();
   }
 
-  Future<void> resetAll() async {
-    bridge = '';
-    await logout();
+  Future<void> resetAi() async {
+    aiKey = '';
+    aiOk = false;
+    await _persist();
+    notifyListeners();
   }
 }
 

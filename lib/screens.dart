@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -102,7 +103,7 @@ class LogoMark extends StatelessWidget {
       );
 }
 
-// ───────────── الإعداد: الربط بثلاث خطوات ─────────────
+// ───────────── الدخول: GitHub ثم مفتاح الذكاء الاصطناعي ─────────────
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key});
   @override
@@ -110,8 +111,24 @@ class SetupScreen extends StatefulWidget {
 }
 
 class _SetupState extends State<SetupScreen> {
-  final _url = TextEditingController(text: Session.i.bridge);
+  final _pat = TextEditingController();
+  final _cid = TextEditingController(text: Session.i.clientId);
+  final _key = TextEditingController();
+  final _model = TextEditingController(text: Session.i.aiModel);
+  String _prov = Session.i.provider;
   String? _busy, _err;
+  bool _patMode = false;
+  DeviceCode? _dev;
+
+  @override
+  void dispose() {
+    Session.i.cancelDevice();
+    _pat.dispose();
+    _cid.dispose();
+    _key.dispose();
+    _model.dispose();
+    super.dispose();
+  }
 
   Future<void> _run(String key, Future<void> Function() f) async {
     setState(() {
@@ -126,42 +143,126 @@ class _SetupState extends State<SetupScreen> {
     if (mounted) setState(() => _busy = null);
   }
 
-  void _guide() => showDialog(
-        context: context,
-        builder: (c) => AlertDialog(
-          title: const Text('كيف أجهّز موقع الربط؟'),
-          content: const SingleChildScrollView(
-            child: Text('1) انشر الملف bridge/worker.js على Cloudflare Workers (مجاني).\n\n'
-                '2) في GitHub أنشئ OAuth App، وضع Callback URL:\nhttps://موقعك/auth/callback\n\n'
-                '3) أضف في إعدادات الموقع المتغيرات:\nGITHUB_CLIENT_ID\nGITHUB_CLIENT_SECRET\nAI_PROVIDER (gemini أو openai أو anthropic)\nAI_API_KEY\n\n'
-                '4) الصق رابط الموقع هنا. التفاصيل في bridge/README.md'),
-          ),
-          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('حسنًا'))],
-        ),
-      );
+  Future<void> _device() async {
+    await Session.i.setClientId(_cid.text);
+    await _run('gh', () async {
+      final d = await Session.i.startDevice();
+      if (mounted) setState(() => _dev = d);
+      await Clipboard.setData(ClipboardData(text: d.userCode));
+      await openUrl(d.uri);
+      try {
+        await Session.i.pollDevice(d);
+      } finally {
+        if (mounted) setState(() => _dev = null);
+      }
+    });
+  }
 
-  Widget _step(int n, String title, String sub, bool done, bool enabled, Widget body) => Panel(
-        child: Opacity(
-          opacity: enabled ? 1 : 0.45,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              CircleAvatar(
-                radius: 15,
-                backgroundColor: done ? const Color(0xFF16A34A) : const Color(0xFF2A2F66),
-                child: done ? const Icon(Icons.check, size: 18, color: Colors.white) : Text('$n', style: const TextStyle(fontWeight: FontWeight.w800)),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-                  Text(sub, style: const TextStyle(color: kMuted, fontSize: 12.5)),
+  Widget _head(String title, String sub) => Column(children: [
+        const SizedBox(height: 14),
+        const Center(child: LogoMark(size: 78)),
+        const SizedBox(height: 14),
+        Center(child: Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900))),
+        const SizedBox(height: 6),
+        Center(child: Text(sub, style: const TextStyle(color: kMuted), textAlign: TextAlign.center)),
+        const SizedBox(height: 22),
+      ]);
+
+  Widget _githubStep() {
+    final d = _dev;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _head('أهلًا بك في AppForge', 'سجّل الدخول بحساب GitHub لتبدأ'),
+      Panel(
+        child: d != null
+            ? Column(children: [
+                const Text('اكتب هذا الكود في صفحة GitHub', style: TextStyle(color: kMuted)),
+                const SizedBox(height: 10),
+                SelectableText(d.userCode, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w900, letterSpacing: 4)),
+                const SizedBox(height: 6),
+                const Text('تم نسخه تلقائيًا. بعد الموافقة ستعود هنا تلقائيًا.', style: TextStyle(color: kMuted, fontSize: 12.5), textAlign: TextAlign.center),
+                const SizedBox(height: 14),
+                Row(children: [
+                  Expanded(child: GradButton(label: 'نسخ', icon: Icons.copy, outline: true, onTap: () => Clipboard.setData(ClipboardData(text: d.userCode)))),
+                  const SizedBox(width: 10),
+                  Expanded(child: GradButton(label: 'فتح GitHub', icon: Icons.open_in_new, onTap: () => openUrl(d.uri))),
                 ]),
-              ),
-            ]),
-            if (enabled) ...[const SizedBox(height: 14), body],
-          ]),
-        ),
-      );
+                const SizedBox(height: 14),
+                const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                  SizedBox(width: 10),
+                  Text('بانتظار موافقتك...', style: TextStyle(color: kMuted)),
+                ]),
+                TextButton(
+                  onPressed: () {
+                    Session.i.cancelDevice();
+                    setState(() => _dev = null);
+                  },
+                  child: const Text('إلغاء'),
+                ),
+              ])
+            : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                GradButton(label: 'تسجيل الدخول بجيت هاب', icon: Icons.hub_outlined, loading: _busy == 'gh', onTap: _busy != null ? null : _device),
+                const SizedBox(height: 10),
+                GradButton(label: 'الدخول بالكود (بديل)', icon: Icons.key, outline: true, onTap: _busy != null ? null : () => setState(() => _patMode = !_patMode)),
+                if (_patMode) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _pat,
+                    obscureText: true,
+                    textDirection: TextDirection.ltr,
+                    decoration: const InputDecoration(hintText: 'ghp_... أو github_pat_...'),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text('أنشئ توكن (classic) من GitHub ← Settings ← Developer settings بصلاحيتي repo و workflow.', style: TextStyle(color: kMuted, fontSize: 12)),
+                  const SizedBox(height: 10),
+                  GradButton(label: 'دخول', icon: Icons.login, loading: _busy == 'pat', onTap: _busy != null ? null : () => _run('pat', () => Session.i.loginWithToken(_pat.text))),
+                  TextButton(onPressed: () => openUrl('https://github.com/settings/tokens/new?scopes=repo,workflow&description=AppForge'), child: const Text('إنشاء توكن الآن')),
+                ],
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('GitHub Client ID (اختياري)', style: TextStyle(fontSize: 13.5, color: kMuted)),
+                  children: [
+                    TextField(controller: _cid, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'Iv1.xxxxxxxx أو Ov23...')),
+                    const SizedBox(height: 6),
+                    const Text('من GitHub ← Developer settings ← OAuth Apps (فعّل Enable Device Flow). لا حاجة لـ Client Secret.', style: TextStyle(color: kMuted, fontSize: 12)),
+                    const SizedBox(height: 8),
+                  ],
+                ),
+              ]),
+      ),
+    ]);
+  }
+
+  Widget _aiStep() {
+    final s = Session.i;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _head('ربط الذكاء الاصطناعي', 'تم الدخول كـ @${s.login}. أضف مفتاح مزوّدك ويُحفظ على هاتفك فقط'),
+      Panel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SegmentedButton<String>(
+            segments: [for (final e in kProviders.entries) ButtonSegment(value: e.key, label: Text(e.value))],
+            selected: {_prov},
+            onSelectionChanged: (v) => setState(() => _prov = v.first),
+          ),
+          const SizedBox(height: 12),
+          TextField(controller: _key, obscureText: true, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'API Key')),
+          const SizedBox(height: 10),
+          TextField(controller: _model, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: 'الموديل (اختياري) — ${kDefaultModels[_prov]}')),
+          const SizedBox(height: 12),
+          GradButton(label: 'اختبار وحفظ المفتاح', icon: Icons.auto_awesome, loading: _busy == 'ai', onTap: _busy != null ? null : () => _run('ai', () => s.saveAi(_prov, _key.text, _model.text))),
+          TextButton(
+            onPressed: () => openUrl(_prov == 'gemini'
+                ? 'https://aistudio.google.com/apikey'
+                : _prov == 'openai'
+                    ? 'https://platform.openai.com/api-keys'
+                    : 'https://console.anthropic.com/settings/keys'),
+            child: const Text('الحصول على مفتاح'),
+          ),
+          TextButton(onPressed: s.logout, child: const Text('تغيير حساب GitHub')),
+        ]),
+      ),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -169,55 +270,14 @@ class _SetupState extends State<SetupScreen> {
       listenable: Session.i,
       builder: (context, _) {
         final s = Session.i;
-        final b = s.bridge.isNotEmpty, g = s.token.isNotEmpty;
         final msg = _err ?? s.error;
         return Scaffold(
           body: SafeArea(
             child: ListView(padding: const EdgeInsets.all(18), children: [
-              const SizedBox(height: 14),
-              const Center(child: LogoMark(size: 78)),
-              const SizedBox(height: 14),
-              const Center(child: Text('أهلًا بك في AppForge', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900))),
-              const SizedBox(height: 6),
-              const Center(child: Text('ثلاث خطوات فقط ثم تبني أي تطبيق من فكرتك', style: TextStyle(color: kMuted))),
-              const SizedBox(height: 22),
-              _step(
-                1,
-                'رابط موقع الربط',
-                'الموقع الذي يربط التطبيق بـ GitHub والذكاء الاصطناعي',
-                b,
-                true,
-                Column(children: [
-                  TextField(
-                    controller: _url,
-                    keyboardType: TextInputType.url,
-                    textDirection: TextDirection.ltr,
-                    decoration: const InputDecoration(hintText: 'https://my-bridge.workers.dev'),
-                  ),
-                  const SizedBox(height: 12),
-                  GradButton(label: 'فحص وحفظ الرابط', icon: Icons.link, loading: _busy == 'bridge', onTap: () => _run('bridge', () => s.setBridge(_url.text))),
-                  Align(alignment: AlignmentDirectional.centerStart, child: TextButton(onPressed: _guide, child: const Text('كيف أجهّز هذا الموقع؟'))),
-                ]),
-              ),
-              _step(
-                2,
-                'ربط GitHub',
-                g ? 'مربوط بحساب @${s.login}' : 'سيفتح GitHub لتضغط «Authorize» ثم تعود تلقائيًا',
-                g,
-                b,
-                GradButton(label: g ? 'إعادة الربط' : 'ربط GitHub', icon: Icons.hub_outlined, outline: g, onTap: () => _run('gh', s.startGithub)),
-              ),
-              _step(
-                3,
-                'ربط الذكاء الاصطناعي',
-                s.aiOk ? 'تم تفعيل ${s.aiName}' : (b ? 'المزوّد: ${s.aiName}' : 'يعمل عبر موقع الربط'),
-                s.aiOk,
-                g,
-                GradButton(label: s.aiOk ? 'إعادة الفحص' : 'السماح وتفعيل الذكاء الاصطناعي', icon: Icons.auto_awesome, outline: s.aiOk, loading: _busy == 'ai', onTap: () => _run('ai', s.activateAi)),
-              ),
+              s.token.isEmpty ? _githubStep() : _aiStep(),
               if (msg != null)
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  padding: const EdgeInsets.fromLTRB(6, 12, 6, 0),
                   child: Text(msg, style: const TextStyle(color: Color(0xFFFCA5A5))),
                 ),
             ]),
@@ -257,16 +317,15 @@ class HomeScreen extends StatelessWidget {
             const SizedBox(height: 10),
             ListTile(leading: const Icon(Icons.person_outline), title: Text('@${Session.i.login}'), subtitle: const Text('حساب GitHub')),
             ListTile(leading: const Icon(Icons.auto_awesome), title: Text(Session.i.aiName), subtitle: const Text('الذكاء الاصطناعي')),
-            ListTile(leading: const Icon(Icons.link), title: Text(Session.i.bridge, textDirection: TextDirection.ltr, overflow: TextOverflow.ellipsis), subtitle: const Text('موقع الربط')),
             const SizedBox(height: 8),
             GradButton(label: 'تسجيل الخروج من GitHub', icon: Icons.logout, outline: true, onTap: () {
               Navigator.pop(c);
               Session.i.logout();
             }),
             const SizedBox(height: 8),
-            GradButton(label: 'تغيير موقع الربط', icon: Icons.swap_horiz, outline: true, onTap: () {
+            GradButton(label: 'تغيير مفتاح الذكاء الاصطناعي', icon: Icons.swap_horiz, outline: true, onTap: () {
               Navigator.pop(c);
-              Session.i.resetAll();
+              Session.i.resetAi();
             }),
           ]),
         ),
