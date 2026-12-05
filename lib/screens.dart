@@ -179,15 +179,27 @@ class _LinkScreenState extends State<LinkScreen> {
                               padding: const EdgeInsets.only(top: 14),
                               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                 const Text('لم يعد التطبيق تلقائيًا؟ الصق الرابط الذي ظهر في المتصفح (أو الكود) هنا ثم اضغط إتمام الربط.', style: TextStyle(fontSize: 12)),
+                                const SizedBox(height: 4),
+                                const Text('يمكنك لصق المفتاح (sk-or-v1-...) مباشرة أو لصق رابط/كود التفويض ثم الضغط على إتمام الربط', style: TextStyle(fontSize: 12)),
                                 const SizedBox(height: 8),
-                                TextField(controller: pasteCtl, minLines: 1, maxLines: 3, decoration: const InputDecoration(hintText: 'appforge://openrouter/callback?code=…')),
+                                TextField(
+                                  controller: pasteCtl,
+                                  maxLines: 1,
+                                  keyboardType: TextInputType.url,
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  textInputAction: TextInputAction.done,
+                                  inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'\s'))],
+                                  onSubmitted: (_) => finishing ? null : _finish(),
+                                  decoration: const InputDecoration(hintText: 'sk-or-v1-…  /  appforge://openrouter/callback?code=…'),
+                                ),
                                 const SizedBox(height: 8),
                                 Wrap(spacing: 8, children: [
                                   FilledButton.tonal(onPressed: finishing ? null : _finish, child: const Text('إتمام الربط')),
                                   TextButton.icon(
                                     onPressed: () async {
                                       final d = await Clipboard.getData('text/plain');
-                                      if (d?.text != null) pasteCtl.text = d!.text!;
+                                      if (d?.text != null) pasteCtl.text = d!.text!.replaceAll(RegExp(r'\s+'), '');
                                     },
                                     icon: const Icon(Icons.paste, size: 16),
                                     label: const Text('لصق من الحافظة'),

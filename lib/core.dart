@@ -266,31 +266,9 @@ class Session extends ChangeNotifier {
     }
   }
 
-  /// يبدّل الكود بمفتاح API ويحفظه. يقبل الكود نفسه أو الرابط الكامل (للإتمام اليدوي الاحتياطي).
-  Future<void> completeOpenRouter(String input) async {
-    var code = input.trim();
-    if (code.contains('code=')) {
-      try {
-        code = Uri.parse(code).queryParameters['code'] ?? code;
-      } catch (_) {}
-    }
-    if (code.isEmpty) throw AppError('الصق الرابط أو الكود أولًا.');
-    final v = prefs.getString('orVerifier') ?? '';
-    if (v.isEmpty) throw AppError('ابدأ الربط من جديد.');
-    final res = await http
-        .post(Uri.parse('https://openrouter.ai/api/v1/auth/keys'),
-            headers: {'content-type': 'application/json'},
-            body: jsonEncode({'code': code, 'code_verifier': v, 'code_challenge_method': 'S256'}))
-        .timeout(const Duration(seconds: 30));
-    dynamic j;
-    try {
-      j = jsonDecode(utf8.decode(res.bodyBytes));
-    } catch (_) {}
-    final key = (j is Map ? j['key'] : null)?.toString() ?? '';
-    if (res.statusCode != 200 || key.isEmpty) {
-      throw AppError(res.statusCode == 403 ? 'انتهت صلاحية الكود. أعد المحاولة.' : 'فشل الربط مع OpenRouter (${res.statusCode}).');
-    }
-    _lastCode = code;
+  static final RegExp _orKeyRe = RegExp(r'^sk-or-[A-Za-z0-9]+-[A-Za-z0-9_\-]{8,}$');
+
+  Future<void> _saveAiKey(String key) async {
     aiKey = key;
     orPending = false;
     linkError = null;
@@ -298,6 +276,79 @@ class Session extends ChangeNotifier {
     await _persist();
     Notifier.i.info('تم الربط بنجاح ✅');
     notifyListeners();
+  }
+
+  /// معالج ذكي: مفتاح جاهز (sk-or-v1-…) يُتحقق منه ويُحفظ، أما الرابط أو الكود فيُبدَّل عبر OAuth PKCE.
+  Future<void> completeOpenRouter(String input) async {
+    // تنظيف: إزالة كل المسافات والأسطر الناتجة عن النسخ واللصق، والأقواس/علامات الاقتباس المحيطة.
+    var raw = input.replaceAll(RegExp(r'\s+'), '').replaceAll(RegExp('^[\'"`<(\\[]+|[\'"`>)\\],.;]+\$'), '');
+    if (raw.isEmpty) throw AppError('الصق المفتاح أو الرابط أو الكود أولًا.');
+
+    if (raw.toLowerCase().startsWith('sk-or-') || _orKeyRe.hasMatch(raw)) {
+      await _linkWithKey(raw);
+      return;
+    }
+
+    var code = raw;
+    if (raw.contains('code=') || raw.contains('state=') || raw.contains('#') || raw.contains('://') || raw.contains('?')) {
+      String? found;
+      try {
+        final u = Uri.parse(raw);
+        found = u.queryParameters['code'];
+        if (found == null || found.isEmpty) {
+          final f = u.fragment;
+          if (f.contains('code=')) found = Uri.splitQueryString(f.contains('?') ? f.substring(f.indexOf('?') + 1) : f)['code'];
+        }
+      } catch (_) {}
+      found ??= RegExp(r'code=([^&#\s]+)').firstMatch(raw)?.group(1);
+      if (found == null || found.isEmpty) throw AppError('لم أجد كود التفويض في الرابط. انسخ الرابط كاملًا أو الصق المفتاح مباشرة.');
+      code = Uri.decodeComponent(found);
+    }
+
+    final v = (prefs.getString('orVerifier') ?? '').trim();
+    if (v.isEmpty) throw AppError('ابدأ الربط من جديد بالضغط على زر الربط.');
+    http.Response res;
+    try {
+      res = await http
+          .post(Uri.parse('https://openrouter.ai/api/v1/auth/keys'),
+              headers: {'content-type': 'application/json'},
+              body: jsonEncode({'code': code, 'code_verifier': v, 'code_challenge_method': 'S256'}))
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      throw AppError('انتهت مهلة الاتصال. تحقق من الإنترنت وأعد المحاولة.');
+    } catch (_) {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    }
+    dynamic j;
+    try {
+      j = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {}
+    final key = (j is Map ? j['key'] : null)?.toString() ?? '';
+    if (res.statusCode != 200 || key.isEmpty) {
+      if (res.statusCode == 403) throw AppError('انتهت صلاحية الكود. أعد المحاولة.');
+      if (res.statusCode == 400) throw AppError('الكود غير صالح أو سبق استخدامه. أعد الربط من جديد، أو الصق مفتاح sk-or-v1-… مباشرة.');
+      throw AppError('فشل الربط مع OpenRouter (${res.statusCode}).');
+    }
+    _lastCode = code;
+    await _saveAiKey(key);
+  }
+
+  Future<void> _linkWithKey(String key) async {
+    http.Response res;
+    try {
+      res = await http.get(Uri.parse('https://openrouter.ai/api/v1/auth/key'), headers: {'Authorization': 'Bearer $key'}).timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw AppError('انتهت مهلة الاتصال. تحقق من الإنترنت وأعد المحاولة.');
+    } catch (_) {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    }
+    if (res.statusCode == 200) {
+      await _saveAiKey(key);
+      return;
+    }
+    if (res.statusCode == 401 || res.statusCode == 403) throw AppError('المفتاح غير صالح أو منتهي.');
+    if (res.statusCode == 429) throw AppError('طلبات كثيرة. انتظر قليلًا ثم أعد المحاولة.');
+    throw AppError('تعذّر التحقق من المفتاح (${res.statusCode}).');
   }
 
   // ── استدعاء الذكاء الاصطناعي: openrouter/free و max_tokens 3500 ──
