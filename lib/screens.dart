@@ -1,17 +1,19 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/material.dart' as mat show Text;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'core.dart';
+import 'i18n.dart';
 import 'notify.dart';
 
 const kBg = Color(0xFF080B24);
 const kPanel = Color(0xFF111638);
 const kLine = Color(0xFF282E61);
-const kMuted = Color(0xFFA8AFD0);
+const kMuted = Color(0xFF8D94B8);
 const kPurple = Color(0xFF8B5CF6);
 const kGrad = LinearGradient(colors: [Color(0xFF7639ED), Color(0xFF315CFF)]);
 
@@ -29,6 +31,19 @@ void snack(BuildContext c, String m) =>
 Future<void> openUrl(String u) => launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
 
 // ───────────── عناصر مشتركة ─────────────
+Widget statusChip(BuildContext context, String txt, bool on, {IconData? icon}) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final fg = on ? (dark ? const Color(0xFF86EFAC) : const Color(0xFF15803D)) : kMuted;
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+    decoration: BoxDecoration(color: on ? const Color(0x3322C55E) : (dark ? const Color(0x22FFFFFF) : const Color(0x14000000)), borderRadius: BorderRadius.circular(20)),
+    child: Row(mainAxisSize: MainAxisSize.min, children: [
+      if (icon != null) ...[Icon(icon, size: 14, color: fg), const SizedBox(width: 5)],
+      Flexible(child: Text(txt, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: fg))),
+    ]),
+  );
+}
+
 class GradButton extends StatelessWidget {
   const GradButton({super.key, required this.label, this.icon, this.onTap, this.loading = false, this.outline = false});
   final String label;
@@ -38,6 +53,8 @@ class GradButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final fg = (outline && !dark) ? const Color(0xFF1B2150) : Colors.white;
     final enabled = onTap != null && !loading;
     return Opacity(
       opacity: enabled || loading ? 1 : 0.5,
@@ -46,8 +63,8 @@ class GradButton extends StatelessWidget {
         child: Ink(
           decoration: BoxDecoration(
             gradient: outline ? null : kGrad,
-            color: outline ? const Color(0x14FFFFFF) : null,
-            border: outline ? Border.all(color: kLine) : null,
+            color: outline ? (dark ? const Color(0x14FFFFFF) : const Color(0x0F000000)) : null,
+            border: outline ? Border.all(color: dark ? kLine : const Color(0xFFC9CDE6)) : null,
             borderRadius: BorderRadius.circular(14),
           ),
           child: InkWell(
@@ -59,11 +76,11 @@ class GradButton extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   if (loading)
-                    const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white))
+                    SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.5, color: fg))
                   else if (icon != null)
-                    Icon(icon, size: 20, color: Colors.white),
+                    Icon(icon, size: 20, color: fg),
                   if (loading || icon != null) const SizedBox(width: 8),
-                  Flexible(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w800, color: Colors.white), textAlign: TextAlign.center)),
+                  Flexible(child: Text(label, style: TextStyle(fontWeight: FontWeight.w800, color: fg), textAlign: TextAlign.center)),
                 ],
               ),
             ),
@@ -83,7 +100,10 @@ class Panel extends StatelessWidget {
         width: double.infinity,
         margin: margin,
         padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(color: kPanel, borderRadius: BorderRadius.circular(20), border: Border.all(color: kLine)),
+        decoration: BoxDecoration(
+            color: Theme.of(context).brightness == Brightness.dark ? kPanel : Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Theme.of(context).brightness == Brightness.dark ? kLine : const Color(0xFFD9DCEE))),
         child: child,
       );
 }
@@ -104,14 +124,14 @@ class LogoMark extends StatelessWidget {
       );
 }
 
-// ───────────── الدخول: GitHub ثم مفتاح الذكاء الاصطناعي ─────────────
-class SetupScreen extends StatefulWidget {
-  const SetupScreen({super.key});
+// ───────────── ربط GitHub (Device Flow / PAT) ─────────────
+class GithubCard extends StatefulWidget {
+  const GithubCard({super.key});
   @override
-  State<SetupScreen> createState() => _SetupState();
+  State<GithubCard> createState() => _GithubCardState();
 }
 
-class _SetupState extends State<SetupScreen> {
+class _GithubCardState extends State<GithubCard> {
   final _pat = TextEditingController();
   final _cid = TextEditingController(text: Session.i.clientId);
   String? _busy, _err;
@@ -155,22 +175,12 @@ class _SetupState extends State<SetupScreen> {
     });
   }
 
-  Widget _head(String title, String sub) => Column(children: [
-        const SizedBox(height: 14),
-        const Center(child: LogoMark(size: 78)),
-        const SizedBox(height: 14),
-        Center(child: Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900))),
-        const SizedBox(height: 6),
-        Center(child: Text(sub, style: const TextStyle(color: kMuted), textAlign: TextAlign.center)),
-        const SizedBox(height: 22),
-      ]);
-
-  Widget _githubStep() {
+  @override
+  Widget build(BuildContext context) {
     final d = _dev;
+    final msg = _err ?? Session.i.error;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _head('أهلًا بك في AppForge', 'سجّل الدخول بحساب GitHub لتبدأ'),
-      Panel(
-        child: d != null
+      d != null
             ? Column(children: [
                 const Text('اكتب هذا الكود في صفحة GitHub', style: TextStyle(color: kMuted)),
                 const SizedBox(height: 10),
@@ -207,7 +217,7 @@ class _SetupState extends State<SetupScreen> {
                     controller: _pat,
                     obscureText: true,
                     textDirection: TextDirection.ltr,
-                    decoration: const InputDecoration(hintText: 'ghp_... أو github_pat_...'),
+                    decoration: const InputDecoration(hintText: 'ghp_... / github_pat_...'),
                   ),
                   const SizedBox(height: 6),
                   const Text('أنشئ توكن (classic) من GitHub ← Settings ← Developer settings بصلاحيتي repo و workflow.', style: TextStyle(color: kMuted, fontSize: 12)),
@@ -219,58 +229,17 @@ class _SetupState extends State<SetupScreen> {
                   tilePadding: EdgeInsets.zero,
                   title: const Text('GitHub Client ID (اختياري)', style: TextStyle(fontSize: 13.5, color: kMuted)),
                   children: [
-                    TextField(controller: _cid, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'Iv1.xxxxxxxx أو Ov23...')),
+                    TextField(controller: _cid, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'Iv1.xxxxxxxx / Ov23...')),
                     const SizedBox(height: 6),
                     const Text('من GitHub ← Developer settings ← OAuth Apps (فعّل Enable Device Flow). لا حاجة لـ Client Secret.', style: TextStyle(color: kMuted, fontSize: 12)),
                     const SizedBox(height: 8),
                   ],
                 ),
               ]),
-      ),
+      if (msg != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(msg, style: const TextStyle(color: Color(0xFFEF4444)))),
     ]);
-  }
-
-  Widget _aiStep() {
-    final s = Session.i;
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _head('ربط الذكاء الاصطناعي', 'تم الدخول كـ @${s.login}. اختر طريقة الربط وتُحفظ على هاتفك فقط'),
-      if (s.keys.isNotEmpty)
-        Panel(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('محفوظ على هاتفك: ${s.keys.keys.map((k) => kProviders[k]).join(' ، ')}', style: const TextStyle(color: kMuted, fontSize: 12.5)),
-            const SizedBox(height: 10),
-            GradButton(label: 'متابعة بالمحفوظ', icon: Icons.play_arrow_rounded, onTap: s.continueSaved),
-          ]),
-        ),
-      const LinkCards(),
-      TextButton(onPressed: s.logout, child: const Text('تغيير حساب GitHub')),
-    ]);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Session.i,
-      builder: (context, _) {
-        final s = Session.i;
-        final msg = _err ?? s.error;
-        return Scaffold(
-          body: SafeArea(
-            child: ListView(padding: const EdgeInsets.all(18), children: [
-              s.token.isEmpty ? _githubStep() : _aiStep(),
-              if (msg != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 12, 6, 0),
-                  child: Text(msg, style: const TextStyle(color: Color(0xFFFCA5A5))),
-                ),
-            ]),
-          ),
-        );
-      },
-    );
   }
 }
-
 
 // ───────────── الإعدادات + بطاقات الربط ─────────────
 const kLinkInfo = <String, (String, String, String)>{
@@ -288,36 +257,53 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsState extends State<SettingsScreen> {
-  bool _popped = false;
+  Future<void> _confirm(String done, Future<void> Function() act) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('هل أنت متأكد؟'),
+        content: const Text('سيتم تنفيذ العملية على هذا الجهاز فقط.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('تأكيد')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await act();
+    if (mounted) snack(context, done);
+  }
+
+  Widget _chips(List<(String, String)> opts, String cur, void Function(String) on, {bool native = false}) => Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final o in opts) ChoiceChip(label: native ? mat.Text(o.$2) : Text(o.$2), selected: cur == o.$1, onSelected: (_) => on(o.$1)),
+      ]);
+
+  Widget _h(String t) => Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(t, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)));
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([Session.i, Notifier.i]),
+      listenable: Listenable.merge([Session.i, Notifier.i, L10n.i]),
       builder: (context, _) {
-        final s = Session.i;
-        if (!s.ready && !_popped) {
-          _popped = true;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) Navigator.of(context).pop();
-          });
-        }
         return Scaffold(
           appBar: AppBar(title: const Text('الإعدادات')),
           body: SafeArea(
             child: ListView(padding: const EdgeInsets.all(16), children: [
               Panel(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  const Text('حساب GitHub', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 6),
-                  ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.person_outline), title: Text('@${s.login}', textDirection: TextDirection.ltr), subtitle: const Text('مرتبط بالتطبيق')),
-                  GradButton(label: 'تسجيل الخروج من GitHub', icon: Icons.logout, outline: true, onTap: s.logout),
+                  _h('اللغة'),
+                  _chips(const [('ar', 'العربية'), ('en', 'English'), ('fr', 'Français')], L10n.i.lang, L10n.i.setLang, native: true),
                 ]),
               ),
               Panel(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  const Text('الإشعارات', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 4),
+                  _h('المظهر'),
+                  _chips(const [('dark', 'الوضع الليلي'), ('light', 'الوضع النهاري'), ('system', 'حسب النظام')], L10n.i.theme, L10n.i.setTheme),
+                ]),
+              ),
+              Panel(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  _h('الإشعارات'),
                   const Text('تنبيهك عند بدء البناء ونجاحه وعند الأخطاء أو نفاد الرصيد/الحد.', style: TextStyle(color: kMuted, fontSize: 12.5)),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -336,7 +322,17 @@ class _SettingsState extends State<SettingsScreen> {
                   ),
                 ]),
               ),
-              const Padding(padding: EdgeInsets.fromLTRB(4, 4, 4, 8), child: Text('ربط الذكاء الاصطناعي', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900))),
+              Panel(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  _h('الإدارة والتنظيف'),
+                  GradButton(label: 'حذف ملفات APK المحمّلة', icon: Icons.cleaning_services_outlined, outline: true, onTap: () => _confirm('تم حذف ملفات APK.', () async => Projects.i.clearApks())),
+                  const SizedBox(height: 8),
+                  GradButton(label: 'حذف كل المشاريع من التطبيق', icon: Icons.delete_sweep_outlined, outline: true, onTap: () => _confirm('تم حذف كل المشاريع من التطبيق.', () async => Projects.i.removeAll())),
+                  const SizedBox(height: 8),
+                  GradButton(label: 'حذف كل مفاتيح الذكاء الاصطناعي', icon: Icons.key_off_outlined, outline: true, onTap: () => _confirm('تم حذف المفاتيح.', Session.i.clearKeys)),
+                ]),
+              ),
+              const Padding(padding: EdgeInsets.fromLTRB(4, 8, 4, 8), child: Text('ربط المنصات والذكاء الاصطناعي', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900))),
               const LinkCards(),
             ]),
           ),
@@ -389,12 +385,7 @@ class _LinkCardsState extends State<LinkCards> {
   Widget _pill(String prov) {
     final s = Session.i;
     final linked = s.keys.containsKey(prov);
-    final txt = linked ? (s.provider == prov ? 'تم الربط ✓ · أساسي' : 'تم الربط ✓') : 'غير مربوط';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(color: linked ? const Color(0x3322C55E) : const Color(0x22FFFFFF), borderRadius: BorderRadius.circular(20)),
-      child: Text(txt, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: linked ? const Color(0xFF86EFAC) : kMuted)),
-    );
+    return statusChip(context, linked ? (s.provider == prov ? 'تم الربط ✓ · أساسي' : 'تم الربط ✓') : 'غير مربوط', linked);
   }
 
   Widget _manage(String prov) {
@@ -404,6 +395,29 @@ class _LinkCardsState extends State<LinkCards> {
       if (s.provider != prov) TextButton(onPressed: () => s.setPrimary(prov), child: const Text('اجعله الأساسي')),
       TextButton(onPressed: () => s.removeProvider(prov), child: const Text('حذف الربط')),
     ]);
+  }
+
+  Widget _github() {
+    final s = Session.i;
+    final linked = s.token.isNotEmpty;
+    return Panel(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Expanded(child: Text('GitHub', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800))),
+          statusChip(context, linked ? 'تم الربط ✓' : 'غير مربوط', linked),
+        ]),
+        const SizedBox(height: 8),
+        if (linked) ...[
+          ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.person_outline), title: Text('@${s.login}', textDirection: TextDirection.ltr), subtitle: const Text('مرتبط بالتطبيق')),
+          GradButton(label: 'تسجيل الخروج من GitHub', icon: Icons.logout, outline: true, onTap: s.logout),
+        ] else ...[
+          const Text('سجّل الدخول بحساب GitHub لبناء التطبيقات ورفعها تلقائيًا', style: TextStyle(color: kMuted, fontSize: 12.5)),
+          const SizedBox(height: 12),
+          const GithubCard(),
+        ],
+      ]),
+    );
   }
 
   Widget _openRouter() {
@@ -441,7 +455,7 @@ class _LinkCardsState extends State<LinkCards> {
         const SizedBox(height: 12),
         GradButton(label: 'جلب المفتاح', icon: Icons.open_in_new, outline: true, onTap: () => openUrl(info.$2)),
         const SizedBox(height: 10),
-        TextField(controller: ctrl, obscureText: true, textDirection: TextDirection.ltr, decoration: const InputDecoration(hintText: 'الصق مفتاح API هنا')),
+        TextField(controller: ctrl, obscureText: true, textDirection: TextDirection.ltr, decoration: InputDecoration(hintText: tr('الصق مفتاح API هنا'))),
         const SizedBox(height: 10),
         GradButton(
           label: 'حفظ',
@@ -462,13 +476,14 @@ class _LinkCardsState extends State<LinkCards> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Session.i,
+      listenable: Listenable.merge([Session.i, L10n.i]),
       builder: (context, _) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _title('⚡ ربط سريع / مباشر', 'بضغطة موافقة واحدة دون نسخ أي مفتاح'),
+        _github(),
         _openRouter(),
         _title('🔑 ربط عبر مفتاح API', 'اجلب المفتاح من الموقع الرسمي ثم الصقه هنا'),
         for (final k in kLinkInfo.keys) _keyCard(k),
-        if (_err != null) Padding(padding: const EdgeInsets.fromLTRB(6, 0, 6, 12), child: Text(_err!, style: const TextStyle(color: Color(0xFFFCA5A5)))),
+        if (_err != null) Padding(padding: const EdgeInsets.fromLTRB(6, 0, 6, 12), child: Text(_err!, style: const TextStyle(color: Color(0xFFEF4444)))),
       ]),
     );
   }
@@ -482,16 +497,6 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeState extends State<HomeScreen> {
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && Projects.i.items.isEmpty) {
-        Navigator.push(context, MaterialPageRoute(builder: (_) => const NewProjectScreen()));
-      }
-    });
-  }
-
   (String, Color) _status(Project p) {
     switch (p.status) {
       case 'ok':
@@ -504,6 +509,32 @@ class _HomeState extends State<HomeScreen> {
         return ('جديد', kMuted);
     }
   }
+
+  Widget _statusBar() => ListenableBuilder(
+        listenable: Listenable.merge([Session.i, L10n.i]),
+        builder: (context, _) {
+          final s = Session.i;
+          final aiOn = s.aiOk && s.aiKey.isNotEmpty;
+          return Panel(
+            margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: InkWell(
+              onTap: () => _settings(context),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('حالة الربط', style: TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, runSpacing: 6, children: [
+                  statusChip(context, s.token.isNotEmpty ? '@${s.login}' : 'GitHub', s.token.isNotEmpty, icon: s.token.isNotEmpty ? Icons.check_circle : Icons.link_off),
+                  statusChip(context, aiOn ? (kProviders[s.provider] ?? s.provider) : 'الذكاء الاصطناعي', aiOn, icon: aiOn ? Icons.check_circle : Icons.link_off),
+                ]),
+                if (!s.ready) ...[
+                  const SizedBox(height: 8),
+                  const Text('افتح الإعدادات لإكمال الربط', style: TextStyle(color: kMuted, fontSize: 12.5)),
+                ],
+              ]),
+            ),
+          );
+        },
+      );
 
   void _settings(BuildContext context) => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
 
@@ -519,7 +550,15 @@ class _HomeState extends State<HomeScreen> {
         icon: const Icon(Icons.add),
         label: const Text('فكرة جديدة'),
       ),
-      body: ListenableBuilder(
+      body: Column(children: [
+        _statusBar(),
+        Expanded(child: _list()),
+      ]),
+    );
+  }
+
+  Widget _list() {
+    return ListenableBuilder(
         listenable: Projects.i,
         builder: (context, _) {
           final items = Projects.i.items;
@@ -568,14 +607,13 @@ class _HomeState extends State<HomeScreen> {
                         ]),
                       ]),
                     ),
-                    const Icon(Icons.chevron_left, color: kMuted),
+                    Icon(L10n.i.rtl ? Icons.chevron_left : Icons.chevron_right, color: kMuted),
                   ]),
                 ),
               );
             },
           );
         },
-      ),
     );
   }
 }
@@ -598,6 +636,11 @@ class _NewProjectState extends State<NewProjectScreen> {
   ];
 
   void _go() {
+    if (!Session.i.ready) {
+      snack(context, 'اربط GitHub والذكاء الاصطناعي أولًا من الإعدادات.');
+      Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+      return;
+    }
     final t = _idea.text.trim();
     if (t.length < 8) {
       snack(context, 'اكتب فكرتك بتفصيل أكثر قليلًا.');
@@ -616,7 +659,7 @@ class _NewProjectState extends State<NewProjectScreen> {
         const SizedBox(height: 6),
         const Text('اشرح الفكرة بأي تفاصيل تحب: الميزات، الألوان، اللغة…', style: TextStyle(color: kMuted)),
         const SizedBox(height: 14),
-        TextField(controller: _idea, minLines: 5, maxLines: 9, decoration: const InputDecoration(hintText: 'مثال: أريد تطبيق أذكار فيه أذكار الصباح والمساء ووضع ليلي…')),
+        TextField(controller: _idea, minLines: 5, maxLines: 9, decoration: InputDecoration(hintText: tr('مثال: أريد تطبيق أذكار فيه أذكار الصباح والمساء ووضع ليلي…'))),
         const SizedBox(height: 12),
         Wrap(spacing: 8, runSpacing: 8, children: [
           for (final e in _examples) ActionChip(label: Text(e, style: const TextStyle(fontSize: 12)), onPressed: () => setState(() => _idea.text = e)),
@@ -671,7 +714,7 @@ class _ProjectState extends State<ProjectScreen> {
               else
                 const Icon(Icons.radio_button_unchecked, size: 20, color: kMuted),
               const SizedBox(width: 10),
-              Expanded(child: Text(Job.stages[i], style: TextStyle(fontWeight: stage == i + 1 ? FontWeight.w800 : FontWeight.w500, color: stage >= i + 1 ? Colors.white : kMuted))),
+              Expanded(child: Text(Job.stages[i], style: TextStyle(fontWeight: stage == i + 1 ? FontWeight.w800 : FontWeight.w500, color: stage >= i + 1 ? null : kMuted))),
             ]),
           ),
       ]);
@@ -735,8 +778,8 @@ class _ProjectState extends State<ProjectScreen> {
           appBar: AppBar(
             title: Text(p.name, overflow: TextOverflow.ellipsis),
             actions: [
-              if (p.repo.isNotEmpty) IconButton(tooltip: 'فتح المستودع', onPressed: () => openUrl('https://github.com/${p.repo}'), icon: const Icon(Icons.open_in_new)),
-              if (!job.busy) IconButton(tooltip: 'حذف', onPressed: _delete, icon: const Icon(Icons.delete_outline)),
+              if (p.repo.isNotEmpty) IconButton(tooltip: tr('فتح المستودع'), onPressed: () => openUrl('https://github.com/${p.repo}'), icon: const Icon(Icons.open_in_new)),
+              if (!job.busy) IconButton(tooltip: tr('حذف'), onPressed: _delete, icon: const Icon(Icons.delete_outline)),
             ],
           ),
           body: ListView(padding: const EdgeInsets.all(16), children: [
@@ -762,8 +805,8 @@ class _ProjectState extends State<ProjectScreen> {
                   const SizedBox(height: 4),
                   const Text('قد يستغرق البناء عدة دقائق. يمكنك إبقاء التطبيق مفتوحًا.', style: TextStyle(color: kMuted, fontSize: 12)),
                 ] else ...[
-                  if (job.error != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(job.error!, style: const TextStyle(color: Color(0xFFFCA5A5)))),
-                  if (job.notice != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(job.notice!, style: const TextStyle(color: Color(0xFFFBBF24)))),
+                  if (job.error != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(job.error!, style: const TextStyle(color: Color(0xFFEF4444)))),
+                  if (job.notice != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(job.notice!, style: const TextStyle(color: Color(0xFFD97706)))),
                   if (hasApk) ...[
                     GradButton(label: p.run > 1 ? 'تثبيت / تحديث التطبيق' : 'تثبيت التطبيق', icon: Icons.download_done, onTap: job.install),
                     if (p.run > 0) ...[
@@ -800,7 +843,7 @@ class _ProjectState extends State<ProjectScreen> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   const Text('أضف ميزة أو عدّل التطبيق', style: TextStyle(fontWeight: FontWeight.w800)),
                   const SizedBox(height: 10),
-                  TextField(controller: _change, minLines: 3, maxLines: 6, decoration: const InputDecoration(hintText: 'مثال: أضف الوضع الليلي وغيّر اللون الأساسي إلى الأخضر')),
+                  TextField(controller: _change, minLines: 3, maxLines: 6, decoration: InputDecoration(hintText: tr('مثال: أضف الوضع الليلي وغيّر اللون الأساسي إلى الأخضر'))),
                   const SizedBox(height: 10),
                   GradButton(
                     label: 'نفّذ التعديل وابنِ نسخة جديدة',

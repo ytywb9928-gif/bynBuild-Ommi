@@ -832,6 +832,25 @@ class Projects extends ChangeNotifier {
     return p;
   }
 
+  void clearApks() {
+    for (final p in items) {
+      if (p.apk.isNotEmpty) {
+        try {
+          final f = File(p.apk);
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+        p.apk = '';
+      }
+    }
+    save();
+  }
+
+  void removeAll() {
+    for (final p in List<Project>.of(items)) {
+      remove(p);
+    }
+  }
+
   void remove(Project p) {
     final f = File(p.apk);
     if (p.apk.isNotEmpty && f.existsSync()) {
@@ -1052,6 +1071,11 @@ class Job extends ChangeNotifier {
 
   Future<void> start(String request, {String? initialError, bool record = true}) async {
     if (busy) return;
+    if (!Session.i.ready) {
+      error = 'اربط GitHub والذكاء الاصطناعي أولًا من الإعدادات.';
+      notifyListeners();
+      return;
+    }
     busy = true;
     error = null;
     notice = null;

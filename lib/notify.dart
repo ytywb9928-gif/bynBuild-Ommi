@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'i18n.dart' show tr;
+
 /// إشعارات داخل التطبيق (SnackBar) + إشعارات نظام أندرويد.
 class Notifier extends ChangeNotifier {
   Notifier._();
@@ -81,8 +83,8 @@ class Notifier extends ChangeNotifier {
         NotificationDetails(
           android: AndroidNotificationDetails(
             progress ? 'appforge_progress' : 'appforge_events',
-            progress ? 'قيد التشغيل' : 'اكتمال وأخطاء',
-            channelDescription: progress ? 'حالة البناء الجارية' : 'نجاح البناء والأخطاء',
+            progress ? tr('قيد التشغيل') : tr('اكتمال وأخطاء'),
+            channelDescription: progress ? tr('حالة البناء الجارية') : tr('نجاح البناء والأخطاء'),
             importance: progress ? Importance.low : Importance.high,
             priority: progress ? Priority.low : Priority.high,
             ongoing: progress,
@@ -105,39 +107,41 @@ class Notifier extends ChangeNotifier {
 
   void begin(String name) {
     if (!enabled) return;
-    _toast('قيد التشغيل… $name', 0);
+    _toast('${tr('قيد التشغيل…')} $name', 0);
     progress(name, 'قيد التشغيل…');
   }
 
   void progress(String name, String text) {
     if (!enabled || text == _last) return;
     _last = text;
-    _show(1, 'AppForge · $name', text, progress: true);
+    _show(1, 'AppForge · $name', tr(text), progress: true);
   }
 
   void done(String name, String text) {
     if (!enabled) return;
     _end();
-    _toast('✅ $name: $text', 1);
-    _show(2, 'اكتمل البناء ✅', '$name — $text');
+    final tt = tr(text);
+    _toast('✅ $name: $tt', 1);
+    _show(2, tr('اكتمل البناء ✅'), '$name — $tt');
   }
 
   void fail(String name, String text) {
     if (!enabled) return;
     _end();
     final limit = RegExp(r'رصيد|حد |توكن|429|402|credit|limit|token|quota', caseSensitive: false).hasMatch(text);
-    final title = limit ? 'توقف بسبب الرصيد أو حد الاستخدام' : 'فشل أو توقف البناء';
-    _toast('$title: $text', 2);
-    _show(3, title, '$name — $text');
+    final title = tr(limit ? 'توقف بسبب الرصيد أو حد الاستخدام' : 'فشل أو توقف البناء');
+    final tt = tr(text);
+    _toast('$title: $tt', 2);
+    _show(3, title, '$name — $tt');
   }
 
   void endProgress() => _end();
 
   /// يرجع true إذا كانت إشعارات النظام مسموحة.
   Future<bool> test() async {
-    _toast('هذا إشعار تجريبي داخل التطبيق 🔔', 0);
+    _toast(tr('هذا إشعار تجريبي داخل التطبيق 🔔'), 0);
     if (!await allowed()) await requestPermission();
-    await _show(9, 'AppForge', 'إشعار تجريبي: كل شيء يعمل ✅');
+    await _show(9, 'AppForge', tr('إشعار تجريبي: كل شيء يعمل ✅'));
     return allowed();
   }
 }
