@@ -63,6 +63,11 @@ class Session extends ChangeNotifier {
   bool orPending = false;
   String? linkError;
   String _lastCode = '';
+  String ghClientId = '';
+  bool _deviceDone = false;
+
+  /// Client ID المحقون وقت البناء (GH_CLIENT_ID) له الأولوية، وإلا المحفوظ يدويًا.
+  String get clientId => kGithubClientId.isNotEmpty ? kGithubClientId : ghClientId;
 
   bool get ghLinked => token.isNotEmpty;
   bool get aiLinked => aiKey.isNotEmpty;
@@ -73,6 +78,7 @@ class Session extends ChangeNotifier {
     token = prefs.getString('token') ?? '';
     login = prefs.getString('login') ?? '';
     aiKey = prefs.getString('aiKey') ?? '';
+    ghClientId = prefs.getString('ghClientId') ?? '';
   }
 
   Future<void> _persist() async {
@@ -120,16 +126,32 @@ class Session extends ChangeNotifier {
   }
 
   // ── GitHub Device Flow ──
+  Future<void> saveClientId(String input) async {
+    final v = input.replaceAll(RegExp(r'\s+'), '');
+    if (!RegExp(r'^[A-Za-z0-9._-]{8,}$').hasMatch(v)) throw AppError('الـ Client ID غير صحيح. انسخه كاملًا من إعدادات GitHub OAuth App.');
+    ghClientId = v;
+    await prefs.setString('ghClientId', v);
+    notifyListeners();
+  }
+
   Future<DeviceCode> startDevice() async {
     _cancel = false;
-    if (kGithubClientId.isEmpty) {
-      throw AppError('ربط GitHub غير مُعدّ في هذه النسخة: أنشئ GitHub OAuth App مع تفعيل Device Flow وضع الـ Client ID في متغيّر المستودع GH_CLIENT_ID ثم أعد البناء.');
+    _deviceDone = false;
+    if (clientId.isEmpty) throw AppError('أدخل الـ Client ID أو التوكن في الأسفل لإتمام ربط GitHub.');
+    http.Response res;
+    try {
+      res = await http
+          .post(Uri.parse('https://github.com/login/device/code'),
+              headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+              body: jsonEncode({'client_id': clientId, 'scope': 'repo workflow'}))
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      throw AppError('انتهت مهلة الاتصال. تحقق من الإنترنت وأعد المحاولة.');
+    } on SocketException {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    } on http.ClientException {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
     }
-    final res = await http
-        .post(Uri.parse('https://github.com/login/device/code'),
-            headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
-            body: jsonEncode({'client_id': kGithubClientId, 'scope': 'repo workflow'}))
-        .timeout(const Duration(seconds: 30));
     dynamic j;
     try {
       j = jsonDecode(utf8.decode(res.bodyBytes));
@@ -151,23 +173,68 @@ class Session extends ChangeNotifier {
 
   void cancelDevice() => _cancel = true;
 
+  /// خطوة تحقق واحدة: 'ok' نجاح، 'pending' بانتظار الموافقة، 'slow' أبطئ.
+  Future<String> _deviceStep(DeviceCode d) async {
+    final res = await http
+        .post(Uri.parse('https://github.com/login/oauth/access_token'),
+            headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'client_id': clientId,
+              'device_code': d.deviceCode,
+              'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+            }))
+        .timeout(const Duration(seconds: 30));
+    dynamic j;
+    try {
+      j = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {
+      return 'pending';
+    }
+    if (j is! Map) return 'pending';
+    final t = j['access_token']?.toString();
+    if (t != null && t.isNotEmpty) {
+      await _acceptToken(t);
+      _deviceDone = true;
+      return 'ok';
+    }
+    switch (j['error']) {
+      case 'authorization_pending':
+        return 'pending';
+      case 'slow_down':
+        return 'slow';
+      case 'expired_token':
+        throw AppError('انتهت صلاحية الكود. أعد المحاولة.');
+      case 'access_denied':
+        throw AppError('تم رفض الطلب من GitHub.');
+      default:
+        throw AppError('GitHub: ${j['error_description'] ?? j['error'] ?? 'خطأ'}');
+    }
+  }
+
+  /// زر «إتمام التحقق»: فحص فوري لحالة الموافقة.
+  Future<bool> checkDeviceNow(DeviceCode d) async {
+    if (_deviceDone) return true;
+    try {
+      return await _deviceStep(d) == 'ok';
+    } on TimeoutException {
+      throw AppError('انتهت مهلة الاتصال. تحقق من الإنترنت وأعد المحاولة.');
+    } on SocketException {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    } on http.ClientException {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    }
+  }
+
   Future<void> pollDevice(DeviceCode d) async {
     var wait = d.interval < 5 ? 5 : d.interval;
     final end = DateTime.now().add(Duration(seconds: d.expiresIn));
     while (DateTime.now().isBefore(end)) {
       await Future.delayed(Duration(seconds: wait));
+      if (_deviceDone) return;
       if (_cancel) throw AppError('تم إلغاء الربط.');
-      http.Response res;
+      String r;
       try {
-        res = await http
-            .post(Uri.parse('https://github.com/login/oauth/access_token'),
-                headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
-                body: jsonEncode({
-                  'client_id': kGithubClientId,
-                  'device_code': d.deviceCode,
-                  'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
-                }))
-            .timeout(const Duration(seconds: 30));
+        r = await _deviceStep(d);
       } on SocketException {
         continue;
       } on TimeoutException {
@@ -175,33 +242,25 @@ class Session extends ChangeNotifier {
       } on http.ClientException {
         continue;
       }
-      dynamic j;
-      try {
-        j = jsonDecode(utf8.decode(res.bodyBytes));
-      } catch (_) {
-        continue;
-      }
-      if (j is! Map) continue;
-      final t = j['access_token']?.toString();
-      if (t != null && t.isNotEmpty) {
-        await _acceptToken(t);
-        return;
-      }
-      switch (j['error']) {
-        case 'authorization_pending':
-          break;
-        case 'slow_down':
-          wait += 5;
-          break;
-        case 'expired_token':
-          throw AppError('انتهت صلاحية الكود. أعد المحاولة.');
-        case 'access_denied':
-          throw AppError('تم رفض الطلب من GitHub.');
-        default:
-          throw AppError('GitHub: ${j['error_description'] ?? j['error'] ?? 'خطأ'}');
-      }
+      if (r == 'ok') return;
+      if (r == 'slow') wait += 5;
     }
     throw AppError('انتهت صلاحية الكود. أعد المحاولة.');
+  }
+
+  /// ربط سريع بـ Personal Access Token (صلاحيات repo و workflow).
+  Future<void> linkGithubToken(String input) async {
+    final t = input.replaceAll(RegExp(r'\s+'), '');
+    if (t.isEmpty) throw AppError('الصق التوكن أولًا.');
+    try {
+      await _acceptToken(t);
+    } on TimeoutException {
+      throw AppError('انتهت مهلة الاتصال. تحقق من الإنترنت وأعد المحاولة.');
+    } on SocketException {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    } on http.ClientException {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    }
   }
 
   Future<void> _acceptToken(String t) async {
@@ -210,6 +269,7 @@ class Session extends ChangeNotifier {
       'Accept': 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
     }).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401) throw AppError('التوكن غير صالح أو منتهي.');
     if (res.statusCode != 200) throw AppError('تعذّر التحقق من حساب GitHub (${res.statusCode}).');
     final j = jsonDecode(utf8.decode(res.bodyBytes));
     final l = (j is Map ? j['login'] : null)?.toString() ?? '';
@@ -217,6 +277,7 @@ class Session extends ChangeNotifier {
     token = t;
     login = l;
     await _persist();
+    Notifier.i.info('تم الربط بنجاح ✅');
     notifyListeners();
   }
 

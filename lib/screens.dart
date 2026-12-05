@@ -52,11 +52,16 @@ class _LinkScreenState extends State<LinkScreen> {
   bool ghBusy = false, finishing = false;
   String? err;
   DeviceCode? code;
+  bool checking = false, manual = false, manualBusy = false;
   final pasteCtl = TextEditingController();
+  final cidCtl = TextEditingController();
+  final patCtl = TextEditingController();
 
   @override
   void dispose() {
     pasteCtl.dispose();
+    cidCtl.dispose();
+    patCtl.dispose();
     super.dispose();
   }
 
@@ -83,7 +88,65 @@ class _LinkScreenState extends State<LinkScreen> {
     }
   }
 
+  Future<void> _check() async {
+    final d = code;
+    if (d == null) return;
+    setState(() {
+      checking = true;
+      err = null;
+    });
+    try {
+      final ok = await Session.i.checkDeviceNow(d);
+      if (!ok && mounted) _snack(context, tr('لم تتم الموافقة بعد. أكمل الخطوات في GitHub ثم اضغط إتمام التحقق.'));
+    } catch (e) {
+      if (mounted) setState(() => err = errText(e));
+    } finally {
+      if (mounted) setState(() => checking = false);
+    }
+  }
+
+  Future<void> _saveCid() async {
+    setState(() {
+      manualBusy = true;
+      err = null;
+    });
+    try {
+      await Session.i.saveClientId(cidCtl.text);
+      cidCtl.clear();
+      if (mounted) {
+        setState(() => manualBusy = false);
+        await _gh();
+      }
+    } catch (e) {
+      if (mounted) setState(() => err = errText(e));
+    } finally {
+      if (mounted) setState(() => manualBusy = false);
+    }
+  }
+
+  Future<void> _savePat() async {
+    setState(() {
+      manualBusy = true;
+      err = null;
+    });
+    try {
+      await Session.i.linkGithubToken(patCtl.text);
+      patCtl.clear();
+    } catch (e) {
+      if (mounted) setState(() => err = errText(e));
+    } finally {
+      if (mounted) setState(() => manualBusy = false);
+    }
+  }
+
   Future<void> _gh() async {
+    if (Session.i.clientId.isEmpty) {
+      setState(() {
+        manual = true;
+        err = null;
+      });
+      return;
+    }
     setState(() {
       ghBusy = true;
       err = null;
@@ -93,7 +156,9 @@ class _LinkScreenState extends State<LinkScreen> {
       await Clipboard.setData(ClipboardData(text: d.userCode));
       if (!mounted) return;
       setState(() => code = d);
-      await launchUrl(Uri.parse(d.uri), mode: LaunchMode.externalApplication);
+      try {
+        await launchUrl(Uri.parse(d.uri), mode: LaunchMode.externalApplication);
+      } catch (_) {}
       await Session.i.pollDevice(d);
     } catch (e) {
       if (mounted) setState(() => err = errText(e));
@@ -133,6 +198,77 @@ class _LinkScreenState extends State<LinkScreen> {
           ),
         ),
         if (extra != null) extra,
+      ]),
+    );
+  }
+
+  Widget? _ghExtra(Session s) {
+    final showManual = manual || (s.clientId.isEmpty && code == null);
+    if (code == null && !showManual) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: TextButton(onPressed: () => setState(() => manual = true), child: const Text('أو اربط بتوكن / Client ID يدويًا')),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (code != null) ...[
+          Center(child: Column(children: [
+            const Text('اكتب هذا الكود في صفحة GitHub'),
+            const SizedBox(height: 8),
+            SelectableText(code!.userCode, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: 4)),
+            const SizedBox(height: 4),
+            const Text('تم نسخه تلقائيًا. بعد الموافقة ستعود هنا تلقائيًا.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+          ])),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, alignment: WrapAlignment.center, children: [
+            FilledButton.tonalIcon(onPressed: () => launchUrl(Uri.parse(code!.uri), mode: LaunchMode.externalApplication), icon: const Icon(Icons.open_in_new, size: 16), label: const Text('فتح صفحة التفويض')),
+            FilledButton.tonalIcon(
+              onPressed: checking ? null : _check,
+              icon: checking ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.verified, size: 16),
+              label: const Text('إتمام التحقق'),
+            ),
+            TextButton.icon(onPressed: () => Clipboard.setData(ClipboardData(text: code!.userCode)), icon: const Icon(Icons.copy, size: 16), label: const Text('نسخ الكود')),
+            TextButton(onPressed: Session.i.cancelDevice, child: const Text('إلغاء')),
+          ]),
+        ] else ...[
+          if (s.clientId.isEmpty) ...[
+            const Text('لم يُضبط Client ID في هذه النسخة. الصق Client ID الخاص بتطبيق GitHub OAuth (مع تفعيل Device Flow) لتفعيل الربط بضغطة واحدة:', style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: cidCtl,
+              maxLines: 1,
+              autocorrect: false,
+              enableSuggestions: false,
+              inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'\s'))],
+              decoration: const InputDecoration(hintText: 'Client ID'),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.tonal(onPressed: manualBusy ? null : _saveCid, child: const Text('حفظ Client ID والمتابعة')),
+            const SizedBox(height: 16),
+          ],
+          const Text('أو الصق Personal Access Token (بصلاحيتي repo و workflow) للربط الفوري:', style: TextStyle(fontSize: 12)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: patCtl,
+            maxLines: 1,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'\s'))],
+            onSubmitted: (_) => manualBusy ? null : _savePat(),
+            decoration: const InputDecoration(hintText: 'ghp_… / github_pat_…'),
+          ),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            FilledButton.tonal(onPressed: manualBusy ? null : _savePat, child: const Text('ربط بالتوكن')),
+            TextButton(
+              onPressed: () => launchUrl(Uri.parse('https://github.com/settings/tokens/new?scopes=repo,workflow&description=AppForge'), mode: LaunchMode.externalApplication),
+              child: const Text('إنشاء توكن'),
+            ),
+          ]),
+        ],
       ]),
     );
   }
@@ -217,23 +353,7 @@ class _LinkScreenState extends State<LinkScreen> {
                       done: s.ghLinked,
                       busy: ghBusy,
                       onTap: _gh,
-                      extra: code == null
-                          ? null
-                          : Padding(
-                              padding: const EdgeInsets.only(top: 14),
-                              child: Column(children: [
-                                const Text('اكتب هذا الكود في صفحة GitHub'),
-                                const SizedBox(height: 8),
-                                SelectableText(code!.userCode, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: 4)),
-                                const SizedBox(height: 4),
-                                const Text('تم نسخه تلقائيًا. بعد الموافقة ستعود هنا تلقائيًا.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
-                                Wrap(spacing: 8, alignment: WrapAlignment.center, children: [
-                                  TextButton.icon(onPressed: () => Clipboard.setData(ClipboardData(text: code!.userCode)), icon: const Icon(Icons.copy, size: 16), label: const Text('نسخ الكود')),
-                                  TextButton.icon(onPressed: () => launchUrl(Uri.parse(code!.uri), mode: LaunchMode.externalApplication), icon: const Icon(Icons.open_in_new, size: 16), label: const Text('فتح GitHub')),
-                                  TextButton(onPressed: Session.i.cancelDevice, child: const Text('إلغاء')),
-                                ]),
-                              ]),
-                            ),
+                      extra: s.ghLinked ? null : _ghExtra(s),
                     ),
                     if (err != null || s.linkError != null)
                       Padding(
