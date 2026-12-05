@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'builder.dart';
 import 'notify.dart';
 import 'offline.dart';
+import 'quality.dart';
 import 'sdk.dart';
 import 'store.dart';
 import 'templates.dart';
@@ -1400,7 +1401,22 @@ class Job extends ChangeNotifier {
         final run = await _awaitRun(sha);
         final done = await _watch(run);
         if (done['conclusion'] == 'success') {
-          await _getApk(done);
+          // البناء نجح: نسجّل رقمه فورًا ليظهر زر «تثبيت» حتى لو تعثّر التنزيل، ويعيد الزر المحاولة.
+          p.run = (done['run_number'] as num?)?.toInt() ?? p.run;
+          p.status = 'ok';
+          _save();
+          notifyListeners();
+          try {
+            await _getApk(done);
+          } catch (e) {
+            if (e is AppError && e.auth) rethrow;
+            p.status = 'ok';
+            error = null;
+            notice = 'اكتمل البناء ✅ لكن تعذّر تنزيل الملف تلقائيًا. اضغط «تثبيت» للمحاولة مجددًا.';
+            log('✅ اكتمل البناء — اضغط «تثبيت».');
+            Notifier.i.done(p.name, 'APK جاهز للتثبيت');
+            return;
+          }
           if (Session.i.autoUpload) await _upload(quiet: true);
           Notifier.i.done(p.name, 'APK جاهز للتثبيت');
           await install();
@@ -1475,7 +1491,7 @@ class Job extends ChangeNotifier {
     notice = null;
     error = null;
     if (p.apk.isNotEmpty && File(p.apk).existsSync()) return install();
-    if (p.repo.isEmpty || p.run == 0) {
+    if (p.repo.isEmpty || (p.run == 0 && p.status != 'ok')) {
       notice = 'ابنِ التطبيق أولًا ثم اضغط تثبيت.';
       notifyListeners();
       return;
@@ -1645,8 +1661,9 @@ class Job extends ChangeNotifier {
           log('✏️ تطبيق التعديل على الكود…');
           final patch = await _genFile('$kPatchSystem\n$kSdkRules', 'CHANGE REQUEST:\n$request\n\nCURRENT FILES:\n$code\n$note\nFinish with @@DONE', '@@DONE');
           final next = applyPatch(cur, patch);
-          final out = next == null ? null : {for (final e in next.entries) '$kWww/${e.key}': e.value};
+          var out = next == null ? null : {for (final e in next.entries) '$kWww/${e.key}': e.value};
           if (out != null && _healthy(out)) {
+            out = await _review(out, request, before: before);
             p.engine = 'ai';
             return out;
           }
@@ -1679,8 +1696,8 @@ class Job extends ChangeNotifier {
   Future<void> _brand(String request) async {
     try {
       log('🧭 تحليل الفكرة والتخطيط…');
-      final r = await Session.i.ai(kPlanSystem, request, log: log);
-      final j = jsonDecode(r.$1.substring(r.$1.indexOf('{'), r.$1.lastIndexOf('}') + 1)) as Map;
+      final r = await _genFile(kPlanSystem, '$request\n\nFinish with @@DONE', '@@DONE');
+      final j = jsonDecode(r.substring(r.indexOf('{'), r.lastIndexOf('}') + 1)) as Map;
       final nm = (j['name'] ?? '').toString().trim();
       if (nm.isNotEmpty) p.name = String.fromCharCodes(nm.runes.take(30));
       final col = (j['color'] ?? '').toString();
@@ -1703,8 +1720,18 @@ class Job extends ChangeNotifier {
     log('🧭 تحليل الفكرة والتخطيط…');
     var plan = <String, dynamic>{};
     try {
-      final r = await _genFile(kPlanSystem, '$request\n\nFinish with @@DONE', '@@DONE');
-      plan = Map<String, dynamic>.from(jsonDecode(r.substring(r.indexOf('{'), r.lastIndexOf('}') + 1)) as Map);
+      for (var t = 0; t < 2; t++) {
+        try {
+          final r = await _genFile(kPlanSystem, '$request\n\nFinish with @@DONE', '@@DONE');
+          plan = Map<String, dynamic>.from(jsonDecode(r.substring(r.indexOf('{'), r.lastIndexOf('}') + 1)) as Map);
+          break;
+        } on AppError {
+          rethrow;
+        } catch (_) {
+          if (t == 1) rethrow;
+          log('🔧 إعادة صياغة الخطة…');
+        }
+      }
       final nm = (plan['name'] ?? '').toString().trim();
       if (nm.isNotEmpty && !p.custom) p.name = nm.runes.length <= 30 ? nm : String.fromCharCodes(nm.runes.take(30));
       final col = (plan['color'] ?? '').toString();
@@ -1720,18 +1747,19 @@ class Job extends ChangeNotifier {
       plan = {'name': p.name, 'kind': p.kind};
     }
     _save();
-    final sys = '$kBaseRules\n$kSdkRules${p.kind == 'game' ? '\n$kGameRules' : ''}';
+    final sys = '$kBaseRules\n$kSdkRules\n$kArchRules${p.kind == 'game' ? '\n$kGameRules' : ''}';
     final screens = plan['screens'] is List ? plan['screens'] as List : const [];
     final base = 'USER REQUEST:\n$request\n\nPLAN:\n${jsonEncode(plan)}\n';
     stage = 3;
 
     log('🧱 كتابة الهيكل…');
-    final html = await _genFile(
+    final html = await _genChecked(
       sys,
-      '$base\nWrite index.html: the STRUCTURE only. Start with <!DOCTYPE html>; include <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">, <link rel="stylesheet" href="style.css"> in head and <script src="app.js"></script> at the end of body. Include every screen of the plan and the navigation (initially hidden ones carry class "hidden"). Give every dynamic or interactive element an id or class. No inline CSS or JS. Finish with <!--END-->',
+      '$base\nWrite index.html: the STRUCTURE only. Start with <!DOCTYPE html>; include <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">, <link rel="stylesheet" href="style.css"> in head and <script src="app.js"></script> at the end of body. Include every screen of the plan and the navigation (initially hidden ones carry class "hidden"), and every element listed in the plan\'s "elements" with exactly that id. Give every dynamic or interactive element an id or class; ids are unique. Use real content and labels for the project (never paste the request text). No inline CSS or JS, no onclick attributes. Finish with <!--END-->',
       '<!--END-->',
       html: true,
     );
+    final contract = idContract(html);
 
     // التطبيقات الكبيرة: نواة ثم دفعات شاشات (3 لكل دفعة). الألعاب ملف واحد متماسك.
     final batches = <List>[
@@ -1739,20 +1767,22 @@ class Job extends ChangeNotifier {
         for (var i = 0; i < screens.length && i < 12; i += 3) screens.sublist(i, min(i + 3, min(screens.length, 12))),
     ];
     log('⚙️ كتابة المنطق…');
-    var js = await _genFile(
+    var js = await _genChecked(
       sys,
       batches.isEmpty
-          ? '$base\nHere is index.html (use ONLY ids/classes that exist in it):\n$html\nWrite app.js: ALL the logic, complete and working. Initialize after DOMContentLoaded. Finish with /*END*/'
+          ? '$base\nHere is index.html (use ONLY ids/classes that exist in it):\n$html\nELEMENT CONTRACT: $contract\nWrite app.js: ALL the logic, complete and working. Initialize after DOMContentLoaded. Finish with /*END*/'
           : '$base\nHere is index.html:\n$html\nWrite the CORE of app.js only: define window.App = {store (localStorage, keys prefixed "app:"), ui helpers, register(screenId, init), go(screenId)}, wire navigation, and on DOMContentLoaded run every registered init. Screen logic is added later in separate blocks. Finish with /*END*/',
       '/*END*/',
+      js: true,
     );
     final core = js;
     for (var i = 0; i < batches.length; i++) {
       log('🧩 دفعة الشاشات ${i + 1}/${batches.length}…');
-      final part = await _genFile(
+      final part = await _genChecked(
         sys,
-        '$base\nindex.html:\n$html\nCORE already written:\n$core\nWrite the complete logic for ONLY these screens: ${jsonEncode(batches[i])}\nOutput one IIFE ";(function(){ ... })();" that uses window.App.register. Do not redefine the core. Finish with /*END*/',
+        '$base\nindex.html:\n$html\nELEMENT CONTRACT: $contract\nCORE already written:\n$core\nWrite the complete logic for ONLY these screens: ${jsonEncode(batches[i])}\nOutput one IIFE ";(function(){ ... })();" that uses window.App.register. Do not redefine the core. Finish with /*END*/',
         '/*END*/',
+        js: true,
       );
       js = '$js\n$part';
     }
@@ -1762,14 +1792,84 @@ class Job extends ChangeNotifier {
       ...RegExp(r'''classList\.(?:add|remove|toggle|contains)\(\s*['"]([\w-]+)['"]''').allMatches(js).map((m) => m.group(1)!),
       ...RegExp(r'''className\s*=\s*['"]([^'"]+)['"]''').allMatches(js).expand((m) => m.group(1)!.split(' ')),
     }..removeWhere((e) => e.isEmpty);
-    final css = await _genFile(
+    final css = await _genChecked(
       sys,
-      '$base\nHere is index.html:\n$html\nClasses toggled or created by JavaScript: ${classes.join(', ')}\nWrite style.css following the plan\'s distinct visual identity with theme color ${p.color}: modern, responsive, readable on small phones, RTL-safe (logical properties), full-screen without page scroll for games, with .hidden{display:none!important}. Finish with /*END*/',
+      '$base\nHere is index.html:\n$html\nELEMENT CONTRACT: $contract\nClasses toggled or created by JavaScript: ${classes.join(', ')}\nWrite style.css following the plan\'s distinct visual identity with theme color ${p.color}: modern, responsive, readable on small phones, RTL-safe (logical properties), full-screen without page scroll for games, with .hidden{display:none!important}. Style every id and class used in index.html and every class toggled by JavaScript, including empty, loading and error states. Finish with /*END*/',
       '/*END*/',
+      css: true,
     );
     final page = html.contains('backend.js') ? html : html.replaceFirst(RegExp(r'<script[^>]*app\.js'), '<script src="backend.js" data-fab="1"></script>\n<script src="app.js');
-    return {'$kWww/index.html': page, '$kWww/app.js': js, '$kWww/style.css': css};
+    return _review({'$kWww/index.html': page, '$kWww/app.js': js, '$kWww/style.css': css}, request);
   }
+
+  /// يولّد جزءًا ويتحقق منه (أقواس/توازن). عند الخلل يعيد توليده مرة واحدة بصمت.
+  Future<String> _genChecked(String system, String user, String endMark, {bool html = false, bool js = false, bool css = false}) async {
+    var out = '';
+    String? bad;
+    for (var t = 0; t < 2; t++) {
+      try {
+        out = await _genFile(system, t == 0 ? user : '$user\n\nIMPORTANT: a previous attempt had a defect ($bad). Write the file again completely and carefully, with balanced brackets and quotes.', endMark, html: html);
+      } on AiUnavailable catch (e) {
+        if (t == 1 || !e.msg.contains('لم يكتمل')) rethrow;
+        log('🔧 إعادة توليد الجزء…');
+        bad = 'incomplete output';
+        continue;
+      }
+      bad = js ? jsBalanceError(out) : (css ? cssBalanceError(out) : null);
+      if (bad == null) return out;
+      if (t == 0) log('🔧 تصحيح تلقائي لجزء من الكود…');
+    }
+    return out;
+  }
+
+  /// مراجعة ذاتية صامتة: فحص ثابت ← إصلاح بالذكاء الاصطناعي (تعديلات صغيرة) ← تنظيف حتمي ← سدّ المعرّفات الناقصة.
+  /// before: عند التعديل تُتجاهل الملاحظات الموجودة أصلًا، ويُمنع حذف مفاتيح التخزين القديمة.
+  Future<Map<String, String>> _review(Map<String, String> files, String request, {Map<String, String>? before}) async {
+    var cur = tidyWeb(files);
+    final ignore = before == null ? <String>{} : lintWeb(before).map((e) => e.key).toSet();
+    List<WebIssue> issues() {
+      final l = lintWeb(cur, request: before == null ? request : '').where((e) => !ignore.contains(e.key)).toList();
+      if (before != null) {
+        final lost = lostStorageKeys(_baseNames(before), _baseNames(cur));
+        if (lost.isNotEmpty) l.add(WebIssue('app.js', 'saved-data keys were removed (old data would be lost): ${lost.take(8).join(', ')}. Restore them exactly'));
+      }
+      return l;
+    }
+
+    for (var round = 0; round < 2; round++) {
+      final found = issues();
+      if (found.isEmpty) return cur;
+      if (!Session.i.hasAi) break;
+      log('🔍 مراجعة ذاتية: إصلاح ${found.length} ملاحظة…');
+      try {
+        final names = found.map((e) => e.file).toSet();
+        final b = _baseNames(cur);
+        final size = names.fold<int>(0, (a, n) => a + (b[n]?.length ?? 0));
+        if (size > 60000) break;
+        final code = [
+          for (final n in {...names, if (names.contains('app.js')) 'index.html'}) '=== $n ===\n${b[n] ?? ''}',
+        ].join('\n');
+        final patch = await _genFile(
+          '$kReviewSystem\n$kPatchSystem',
+          'DEFECTS:\n${found.map((e) => '- $e').join('\n')}\n\nFILES:\n$code\nFinish with @@DONE',
+          '@@DONE',
+        );
+        final next = applyPatch(b, patch);
+        if (next == null) continue;
+        final cand = tidyWeb({for (final e in next.entries) '$kWww/${e.key}': e.value});
+        if (!_healthy(cand)) continue;
+        final prev = cur;
+        cur = cand;
+        if (issues().length > found.length) cur = prev;
+      } on AppError catch (e) {
+        log('🛟 ${e.msg}');
+        break;
+      }
+    }
+    return stubMissing(cur);
+  }
+
+  Map<String, String> _baseNames(Map<String, String> f) => {for (final e in f.entries) e.key.split('/').last: e.value};
 
   // ── إصلاح تلقائي: أي فشل في كود مولّد بالذكاء الاصطناعي يُستبدل بالنسخة المستقرة ──
   Future<Map<String, String>> _fixFiles(String err) async {
@@ -1845,11 +1945,11 @@ class Job extends ChangeNotifier {
   }
 
   Future<void> _getApk(Map<String, dynamic> run) async {
-    final n = run['run_number'] as int;
+    final n = (run['run_number'] as num?)?.toInt() ?? 0;
     stage = 6;
     log('📥 تنزيل ملف APK…');
     dynamic rel;
-    for (var i = 0; i < 8 && rel == null; i++) {
+    for (var i = 0; i < (n > 0 ? 8 : 0) && rel == null; i++) {
       try {
         rel = await GH.api('GET', '/repos/${p.repo}/releases/tags/build-$n');
       } on AppError catch (e) {
@@ -1886,7 +1986,7 @@ class Job extends ChangeNotifier {
       } catch (_) {}
     }
     p.apk = f.path;
-    p.run = n;
+    if (n > 0) p.run = n;
     p.upload = 'none';
     p.status = 'ok';
     failLog = null;

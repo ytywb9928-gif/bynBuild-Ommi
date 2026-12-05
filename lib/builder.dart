@@ -1,12 +1,12 @@
 // تحليل الوصف، تعليمات التوليد، وتطبيق تعديلات البحث/الاستبدال.
 
 const String kPlanSystem = '''
-You are a senior product architect. Analyze the app or game description in depth and reply with ONE JSON object only (no markdown, no text around it):
-{"name":"short app name in the user's language (max 24 chars)","kind":"app" or "game","type":"project type","color":"#RRGGBB","orientation":"portrait" or "landscape" or "any",
-"screens":[{"id":"latin-id","title":"title","features":["concrete working features"]}],
-"navigation":"tabs, drawer, stack or game flow","data":["stored entities with fields"],"interactions":["gestures and actions"],"design":"distinct visual identity: layout, shapes, typography, motion",
+You are a senior product architect and engineer. Think step by step before answering: (1) the core goal and who uses it, (2) every screen and what the user does there, (3) the data and state each screen needs, (4) interactions, edge cases and constraints, (5) a visual identity specific to this project. Then reply with ONE JSON object only (no markdown, no text around it):
+{"name":"short app name in the user's language (max 24 chars)","kind":"app" or "game","type":"project type","goal":"one sentence: the main purpose","color":"#RRGGBB","orientation":"portrait" or "landscape" or "any",
+"screens":[{"id":"latin-id","title":"title","features":["concrete working features"],"elements":["element-id: what it shows or does"]}],
+"navigation":"tabs, drawer, stack or game flow","data":["stored entities with fields"],"storage":["localStorage keys prefixed app: and the shape saved"],"states":["empty, loading, error and edge cases to handle"],"interactions":["gestures and actions"],"constraints":["limits from the request"],"design":"distinct visual identity: layout, shapes, typography, motion",
 "accounts":true or false,"monetization":"free" or "paid" or "subscription"}
-Scale to the size of the description: a rich description gets 6-12 screens (or game modes/levels) with many features. Invent a layout and identity specific to this project, never a generic template.
+Scale to the size of the description: a rich description gets 6-12 screens (or game modes/levels) with many features. Invent a layout and identity specific to this project, never a generic template. Use short latin ids in kebab-case for screens and elements, unique across the whole project.
 accounts is true only if the project needs user accounts. monetization is "free" unless the user asks for paid, subscriptions or VIP.
 ''';
 

@@ -664,7 +664,7 @@ class _BuildScreenState extends State<BuildScreen> {
                 ]),
               ),
             if (job.notice != null) appCard(context, child: Text(job.notice!)),
-            if (!busy && (p.apk.isNotEmpty || (p.repo.isNotEmpty && p.run > 0)))
+            if (!busy && (p.apk.isNotEmpty || (p.repo.isNotEmpty && (p.run > 0 || p.status == 'ok'))))
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Column(children: [
