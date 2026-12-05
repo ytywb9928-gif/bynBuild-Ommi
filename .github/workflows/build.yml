@@ -46,7 +46,9 @@ jobs:
       - name: Build APK
         run: |
           flutter pub get
-          flutter build apk --release --build-number=${{ github.run_number }} --dart-define=GH_CLIENT_ID=${{ vars.GH_CLIENT_ID }}
+          RC_URL="${{ vars.RC_URL }}"
+          if [ -z "$RC_URL" ]; then RC_URL="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/${GITHUB_REF_NAME}/remote_config.json"; fi
+          flutter build apk --release --build-number=${{ github.run_number }} --dart-define=GH_CLIENT_ID=${{ vars.GH_CLIENT_ID }} --dart-define=RC_URL="$RC_URL" --dart-define=BUILD_NUMBER=${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk app.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4

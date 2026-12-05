@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'core.dart';
+import 'extras.dart';
 import 'features.dart';
 import 'i18n.dart';
 import 'notify.dart';
@@ -663,15 +664,25 @@ class _BuildScreenState extends State<BuildScreen> {
                 ]),
               ),
             if (job.notice != null) appCard(context, child: Text(job.notice!)),
-            if (!busy && p.apk.isNotEmpty)
+            if (!busy && (p.apk.isNotEmpty || (p.repo.isNotEmpty && p.run > 0)))
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18), backgroundColor: kGreen, foregroundColor: Colors.white),
-                  onPressed: job.install,
-                  icon: const Icon(Icons.download_done),
-                  label: const Text('تحميل وتثبيت التطبيق (APK)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-                ),
+                child: Column(children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18), backgroundColor: kGreen, foregroundColor: Colors.white),
+                      onPressed: job.getAndInstall,
+                      icon: const Icon(Icons.install_mobile),
+                      label: const Text('تثبيت', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                  if (p.repo.isNotEmpty)
+                    TextButton(
+                      onPressed: () => launchUrl(Uri.parse(p.releaseUrl.isEmpty ? 'https://github.com/${p.repo}/releases' : p.releaseUrl), mode: LaunchMode.externalApplication),
+                      child: const Text('تنزيل APK يدويًا من الإصدارات'),
+                    ),
+                ]),
               ),
             if (!busy && p.status == 'ok' && p.apk.isNotEmpty)
               Padding(
@@ -796,6 +807,7 @@ class SettingsScreen extends StatelessWidget {
         builder: (context, _) {
           final s = Session.i;
           return ListView(padding: const EdgeInsets.all(16), children: [
+            const ProfileCard(),
             appCard(
               context,
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -861,6 +873,18 @@ class SettingsScreen extends StatelessWidget {
             ),
             _KeysCard(),
             _CustomKeyCard(),
+            const MultiKeysCard(),
+            appCard(
+              context,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: ListTile(
+                leading: const Icon(Icons.extension, color: kPurple),
+                title: const Text('ربط التطبيقات والخدمات'),
+                subtitle: const Text('أضف خدمات وميزات خارجية للتطبيقات المولّدة.', style: TextStyle(fontSize: 12)),
+                trailing: const Icon(Icons.chevron_left),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const IntegrationsScreen())),
+              ),
+            ),
             appCard(
               context,
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -903,8 +927,9 @@ class SettingsScreen extends StatelessWidget {
                 ]),
               ]),
             ),
+            const ContactCard(),
             const SizedBox(height: 8),
-            const Center(child: Text('AppForge 3.0', style: TextStyle(fontSize: 12))),
+            const Center(child: Text('AppForge 3.1', style: TextStyle(fontSize: 12))),
           ]);
         },
       ),

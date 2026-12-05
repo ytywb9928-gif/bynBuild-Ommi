@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core.dart';
+import 'extras.dart';
 import 'i18n.dart' show L10n;
 import 'notify.dart';
 import 'screens.dart';
@@ -29,6 +30,8 @@ Future<void> main() async {
   WidgetsBinding.instance.addObserver(_links);
   await Session.i.load();
   await L10n.i.load();
+  Profile.i.load();
+  await RemoteCfg.i.load();
   try {
     await Notifier.i.init();
   } catch (_) {}
@@ -76,9 +79,9 @@ class AppForgeApp extends StatelessWidget {
         themeMode: L10n.i.mode,
         theme: _theme(Brightness.light),
         darkTheme: _theme(Brightness.dark),
-        home: const Root(),
-        onGenerateInitialRoutes: (_) => [MaterialPageRoute<void>(builder: (_) => const Root())],
-        onUnknownRoute: (_) => MaterialPageRoute<void>(builder: (_) => const Root()),
+        home: const PaidGate(child: Root()),
+        onGenerateInitialRoutes: (_) => [MaterialPageRoute<void>(builder: (_) => const PaidGate(child: Root()))],
+        onUnknownRoute: (_) => MaterialPageRoute<void>(builder: (_) => const PaidGate(child: Root())),
       ),
     );
   }

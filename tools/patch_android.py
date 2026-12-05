@@ -30,6 +30,12 @@ if cfg.get('queries') and '</queries>' in t:
          '            <data android:scheme="https"/>\n'
          '        </intent>\n    ')
     t = t.replace('</queries>', q + '</queries>', 1)
+if cfg.get('queries') and 'android:scheme="instagram"' not in t and '</queries>' in t:
+    q = ('    <intent>\n'
+         '            <action android:name="android.intent.action.VIEW"/>\n'
+         '            <data android:scheme="instagram"/>\n'
+         '        </intent>\n    ')
+    t = t.replace('</queries>', q + '</queries>', 1)
 if cfg.get('speech') and 'android.speech.RecognitionService' not in t:
     q = ('    <intent>\n'
          '            <action android:name="android.speech.RecognitionService"/>\n'
