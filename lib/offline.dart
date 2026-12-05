@@ -47,18 +47,32 @@ Map<String, String> offlineFiles(Project p, String text) {
     color = hex;
     named = true;
   }
-  for (final n in _named) {
-    if (!p.custom && !named && _m(t, n.$1)) {
-      color = n.$2;
-      named = true;
+  // الأحدث يغلب: آخر تعديل يذكر لونًا هو المعتمد.
+  for (final h in [...p.history.reversed, t]) {
+    if (p.custom || named) break;
+    for (final n in _named) {
+      if (_m(h.toLowerCase(), n.$1)) {
+        color = n.$2;
+        named = true;
+        break;
+      }
+    }
+  }
+  var theme = 'auto';
+  for (final h in p.history.reversed) {
+    if (_m(h, r'ليلي|داكن|مظلم|dark')) {
+      theme = 'dark';
+      break;
+    }
+    if (_m(h, r'نهاري|فاتح|light')) {
+      theme = 'light';
       break;
     }
   }
   if (!p.custom && !named && color.toLowerCase() == '#7c5cff') color = _palette[p.id.codeUnits.fold<int>(0, (a, b) => a + b) % _palette.length];
   p.color = color;
 
-  final idea = (p.history.isNotEmpty ? p.history.first : text).trim().replaceAll(RegExp(r'\s+'), ' ');
-  final ideaShort = idea.runes.length <= 160 ? idea : '${String.fromCharCodes(idea.runes.take(160))}…';
+  // لا يُعرض وصف المستخدم الخام داخل التطبيق.
   final name = p.name.trim().isEmpty ? 'AppForge' : p.name.trim();
 
   Map<String, dynamic> cfg;
@@ -74,14 +88,14 @@ Map<String, String> offlineFiles(Project p, String text) {
       if (_m(x, r'انستا|إنستا|instagram|صور|photo')) break;
     }
     p.orientation = 'portrait';
-    cfg = {'id': p.id, 'name': name, 'idea': ideaShort, 'lang': lang, 'color': color, 'mode': p.kind == 'store' ? 'store' : (video ? 'video' : 'photo'), 'video': p.kind == 'social' && video};
+    cfg = {'id': p.id, 'name': name, 'idea': '', 'lang': lang, 'color': color, 'mode': p.kind == 'store' ? 'store' : (video ? 'video' : 'photo'), 'video': p.kind == 'social' && video};
   } else if (game) {
     final land = _m(t, r'أفقي|افقي|landscape');
     final type = _m(t, r'كرة|طوب|بريك|breakout|brick|ball|paddle|مضرب')
         ? 'breakout'
         : (_m(t, r'فضاء|نجوم|تصوي|رصاص|طائر|shoot|space|invader|ship|مقاتل') ? 'shooter' : 'runner');
     p.orientation = land ? 'landscape' : 'portrait';
-    cfg = {'id': p.id, 'name': name, 'idea': ideaShort, 'lang': lang, 'color': color, 'game': type, 'land': land};
+    cfg = {'id': p.id, 'name': name, 'idea': '', 'lang': lang, 'color': color, 'game': type, 'land': land};
   } else {
     final tools = <String>[];
     if (_m(t, r'عداد|عدّاد|تسبيح|أذكار|اذكار|سبحة|counter|tasbih|dhikr|tally')) tools.add('counter');
@@ -95,12 +109,13 @@ Map<String, String> offlineFiles(Project p, String text) {
     cfg = {
       'id': p.id,
       'name': name,
-      'idea': ideaShort,
+      'idea': '',
       'lang': lang,
       'color': color,
       'modules': ['home', ...mods, 'settings'],
       'task': task,
       'money': money,
+      'theme': theme,
     };
   }
 
@@ -257,6 +272,9 @@ const String _appJs = r'''
       d.items = Array.isArray(d.items) ? d.items : [];
       d.counter = Object.assign({ value: 0, target: 33, total: 0, days: {} }, d.counter || {});
       d.prefs = Object.assign({ theme: "auto", lang: CFG.lang, color: CFG.color }, d.prefs || {});
+      // تطبيق لون/مظهر التحديث الجديد دون لمس بيانات المستخدم.
+      if (d.cfgColor !== CFG.color) { d.prefs.color = CFG.color; d.cfgColor = CFG.color; }
+      if ((d.cfgTheme || "auto") !== CFG.theme) { d.prefs.theme = CFG.theme; d.cfgTheme = CFG.theme; }
       if (!T[d.prefs.lang]) d.prefs.lang = "ar";
     },
     save: function () { try { localStorage.setItem(this.key, JSON.stringify(this.d)); } catch (e) {} }

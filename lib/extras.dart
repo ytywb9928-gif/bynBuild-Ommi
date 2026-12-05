@@ -555,6 +555,7 @@ class _IntegrationsScreenState extends State<IntegrationsScreen> with WidgetsBin
                 ]),
               ]),
             ),
+            const _AppKeysCard(),
             for (final s in _services)
               appCard(
                 context,
@@ -569,6 +570,69 @@ class _IntegrationsScreenState extends State<IntegrationsScreen> with WidgetsBin
                 ),
               ),
           ]),
+        ),
+      );
+}
+
+/// معرّفات تسجيل الدخول والدفع للتطبيقات المولّدة.
+class _AppKeysCard extends StatefulWidget {
+  const _AppKeysCard();
+  @override
+  State<_AppKeysCard> createState() => _AppKeysCardState();
+}
+
+class _AppKeysCardState extends State<_AppKeysCard> {
+  static const _fields = [
+    ('sbUrl', 'Supabase Project URL'),
+    ('sbKey', 'Supabase anon key'),
+    ('fbKey', 'Firebase Web API key'),
+    ('stripe', 'Stripe Payment Link'),
+  ];
+  late final Map<String, TextEditingController> _c = {for (final f in _fields) f.$1: TextEditingController(text: Session.i.appCfg[f.$1] ?? '')};
+  final _codes = TextEditingController();
+
+  @override
+  void dispose() {
+    for (final c in _c.values) {
+      c.dispose();
+    }
+    _codes.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    try {
+      await Session.i.saveAppCfg({for (final e in _c.entries) e.key: e.value.text}, _codes.text);
+      _codes.clear();
+      if (mounted) appSnack(context, 'حُفظ. يُطبَّق عند البناء القادم.');
+    } catch (e) {
+      if (mounted) appSnack(context, errText(e));
+    }
+  }
+
+  Widget _field(TextEditingController c, String hint) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: TextField(controller: c, autocorrect: false, textDirection: TextDirection.ltr, decoration: InputDecoration(labelText: hint)),
+      );
+
+  @override
+  Widget build(BuildContext context) => appCard(
+        context,
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          shape: const Border(),
+          title: const Text('تسجيل الدخول والدفع للتطبيقات المولّدة'),
+          children: [
+            const Text('دخول Google و Facebook الحقيقي يمر عبر Supabase Auth: فعّل المزوّدين وضع معرّفاتهما هناك. Firebase للبريد فقط. بدون ربط تعمل الحسابات محليًا.', style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 4),
+            const Text('أضف لكل تطبيق رابط العودة afapp<معرّف المشروع>://auth في Supabase، أو afapp** للجميع.', style: TextStyle(fontSize: 12)),
+            for (final f in _fields) _field(_c[f.$1]!, f.$2),
+            _field(_codes, tr('أكواد تفعيل VIP (مفصولة بفاصلة)')),
+            const SizedBox(height: 6),
+            const Text('لا يمكن التحقق من الدفع بدون خادم: أرسل كود التفعيل للمشتري بعد الدفع.', style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 8),
+            FilledButton(onPressed: _save, child: const Text('حفظ')),
+          ],
         ),
       );
 }

@@ -157,6 +157,15 @@ const Map<String, String> _es = {
 };
 
 const Map<String, List<String>> _d = {
+  "تعذّر تطبيق التعديل. بقي التطبيق كما هو، جرّب وصفًا أدق.": ["Could not apply the change. The app is unchanged; try a clearer description.", "Modification impossible. Application inchangée ; précisez la demande."],
+  "بدون مفتاح ذكاء اصطناعي تُطبَّق فقط تعديلات: اللون، المظهر، الأقسام الجاهزة، الدخول والدفع.": ["Without an AI key only color, theme, built-in sections, login and payment changes apply.", "Sans clé IA : couleur, thème, sections intégrées, connexion et paiement uniquement."],
+  "تسجيل الدخول والدفع للتطبيقات المولّدة": ["Login and payments for generated apps", "Connexion et paiements des applications"],
+  "دخول Google و Facebook الحقيقي يمر عبر Supabase Auth: فعّل المزوّدين وضع معرّفاتهما هناك. Firebase للبريد فقط. بدون ربط تعمل الحسابات محليًا.": ["Real Google and Facebook login goes through Supabase Auth: enable the providers there. Firebase covers email only. Without keys, accounts are local.", "La connexion Google et Facebook passe par Supabase Auth. Firebase : e-mail seulement. Sans clés, comptes locaux."],
+  "أضف لكل تطبيق رابط العودة afapp<معرّف المشروع>://auth في Supabase، أو afapp** للجميع.": ["Add the redirect URL afapp<project id>://auth in Supabase, or afapp** for all.", "Ajoutez l’URL afapp<id>://auth dans Supabase, ou afapp**."],
+  "أكواد تفعيل VIP (مفصولة بفاصلة)": ["VIP activation codes (comma separated)", "Codes VIP (séparés par des virgules)"],
+  "لا يمكن التحقق من الدفع بدون خادم: أرسل كود التفعيل للمشتري بعد الدفع.": ["Payment cannot be verified without a server: send the code to the buyer after payment.", "Sans serveur, envoyez le code à l’acheteur après paiement."],
+  "حُفظ. يُطبَّق عند البناء القادم.": ["Saved. Applied on the next build.", "Enregistré. Appliqué au prochain build."],
+  "هذا مفتاح سرّي ولا يجوز وضعه داخل التطبيق. استخدم المعرّف العام فقط.": ["This is a secret key. Use the public identifier only.", "Clé secrète : utilisez uniquement l’identifiant public."],
   "محفوظ على الجهاز": ["Saved on device", "Enregistré sur l'appareil"],
   "تسجيل صوتي": ["Voice input", "Saisie vocale"],
   "إيقاف التسجيل": ["Stop recording", "Arrêter"],

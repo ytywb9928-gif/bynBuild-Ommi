@@ -13,8 +13,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'builder.dart';
 import 'notify.dart';
 import 'offline.dart';
+import 'sdk.dart';
 import 'store.dart';
 import 'templates.dart';
 
@@ -90,6 +92,36 @@ class Session extends ChangeNotifier {
   bool get geminiLinked => geminiKey.isNotEmpty;
   List<Map<String, String>> extraKeys = [];
   List<String> extraFeatures = [];
+
+  /// معرّفات عامة تُدمج في التطبيقات المولّدة (Supabase / Firebase / Stripe Payment Link).
+  Map<String, String> appCfg = {};
+
+  Future<void> saveAppCfg(Map<String, String> input, String newCodes) async {
+    final c = {for (final e in input.entries) e.key: e.value.trim()};
+    c['sbUrl'] = (c['sbUrl'] ?? '').replaceAll(RegExp(r'/+$'), '');
+    for (final k in ['sbUrl', 'stripe']) {
+      if (c[k]!.isNotEmpty && !c[k]!.startsWith('https://')) throw AppError('الرابط يجب أن يبدأ بـ https://');
+    }
+    if (c.values.any((v) => v.startsWith('sk_') || v.startsWith('rk_') || v.startsWith('sb_secret_') || _isServiceRole(v))) {
+      throw AppError('هذا مفتاح سرّي ولا يجوز وضعه داخل التطبيق. استخدم المعرّف العام فقط.');
+    }
+    final codes = newCodes.split(RegExp(r'[,\n ]+')).where((e) => e.isNotEmpty).toList();
+    if (codes.any((e) => e.length < 8)) throw AppError('كود التفعيل يجب ألا يقل عن 8 أحرف.');
+    c['codes'] = codes.isEmpty ? (appCfg['codes'] ?? '') : codes.map((e) => sha256.convert(utf8.encode(e.toUpperCase())).toString()).join(',');
+    appCfg = c;
+    await prefs.setString('appCfg', jsonEncode(c));
+    notifyListeners();
+  }
+
+  static bool _isServiceRole(String v) {
+    final parts = v.split('.');
+    if (parts.length != 3) return false;
+    try {
+      return utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))).contains('service_role');
+    } catch (_) {
+      return false;
+    }
+  }
   static const _aiTypes = ['gemini', 'openrouter', 'openai'];
   bool get hasAi => aiLinked || geminiLinked || customLinked || extraKeys.any((e) => _aiTypes.contains(e['type']));
   String withFeatures(String r) => extraFeatures.isEmpty || !hasAi ? r : '$r\nAdditional required features: ${extraFeatures.join('; ')}';
@@ -117,6 +149,11 @@ class Session extends ChangeNotifier {
       extraFeatures = List<String>.from(jsonDecode(prefs.getString('extraFeatures') ?? '[]') as List);
     } catch (_) {
       extraFeatures = [];
+    }
+    try {
+      appCfg = Map<String, String>.from(jsonDecode(prefs.getString('appCfg') ?? '{}') as Map);
+    } catch (_) {
+      appCfg = {};
     }
     // ترقية آمنة: لا تُحذف أي بيانات، فقط يُرفع رقم النسخة.
     if ((prefs.getInt('schema') ?? 0) < 4) await prefs.setInt('schema', 4);
@@ -1022,6 +1059,8 @@ class Project {
   String upload, uploadedAt, releaseUrl; // upload: none | uploading | uploaded | failed
   String engine = 'builtin', webUrl = ''; // engine: builtin | ai | remix
   bool custom = false, community = false;
+  bool login = false;
+  String pay = 'free'; // free | paid | subscription
   int run;
   List<String> history;
 
@@ -1065,6 +1104,8 @@ class Project {
         'webUrl': webUrl,
         'custom': custom,
         'community': community,
+        'login': login,
+        'pay': pay,
       };
 
   factory Project.fromJson(Map<String, dynamic> j) => Project(
@@ -1088,7 +1129,9 @@ class Project {
         ..engine = j['engine'] ?? 'builtin'
         ..webUrl = j['webUrl'] ?? ''
         ..custom = j['custom'] == true
-        ..community = j['community'] == true;
+        ..community = j['community'] == true
+        ..login = j['login'] == true
+        ..pay = j['pay'] ?? 'free';
 }
 
 class Projects extends ChangeNotifier {
@@ -1208,14 +1251,9 @@ HARD RULES:
 ''';
 
 const String kGameRules = '''
-GAME RULES: canvas game loop with requestAnimationFrame and fixed timestep, real simple physics (gravity, velocity, friction, collision resolution), several levels/stages with rising difficulty, score and lives, start/pause/game-over/win overlays, synthesized sound effects, auto-pause on visibilitychange, best score saved in localStorage.
+GAME RULES: build a real complete game matching the description: 2D canvas, or light 3D with raw WebGL or canvas projection when asked. requestAnimationFrame with a fixed timestep, smooth physics (gravity, velocity, friction, collisions), devicePixelRatio scaling, particles and screen shake, synthesized sound effects with a mute button, at least 5 levels with distinct layouts and rising difficulty, score, lives, start/level/pause/game-over/win overlays, responsive multi-touch controls plus keyboard, auto-pause on visibilitychange, progress and best score saved in localStorage.
 ''';
 
-const String kPlanSystem = '''
-You are a product planner. Analyze the user's app or game idea and reply with ONE JSON object only (no markdown, no text around it):
-{"name":"short app name in the user's language (max 24 chars)","kind":"app" or "game","color":"#RRGGBB main brand color","orientation":"portrait" or "landscape" or "any","features":["up to 8 short concrete features"],"design":"one short sentence about the visual style","summary":"one short line"}
-kind is "game" for any interactive game, otherwise "app".
-''';
 
 String _tail(String s, int n) => s.length <= n ? s : s.substring(s.length - n);
 
@@ -1297,10 +1335,21 @@ class Job extends ChangeNotifier {
         return p.engine == 'builtin' ? _offline() : _current();
       });
 
+  /// يستخرج الحسابات والدفع من الوصف (الأحدث يغلب)، وتبقى محفوظة مع المشروع.
+  void _features() {
+    if (p.history.isEmpty) return;
+    final last = p.history.last;
+    var login = wantsLogin(last);
+    // الشبكات والمتاجر المدمجة لها حساباتها الخاصة ما لم يُطلب Google/Facebook صراحة.
+    if (login == true && (p.kind == 'social' || p.kind == 'store' || (p.kind == 'app' && const ['social', 'store'].contains(detectKind(last)))) && !RegExp(r'google|facebook|جوجل|غوغل|فيسبوك', caseSensitive: false).hasMatch(last)) login = null;
+    if (login != null) p.login = login;
+    p.pay = wantsPay(last) ?? p.pay;
+  }
+
   Future<Map<String, String>> _current() async {
     var f = await LocalStore.read(p.id);
     if (f.isEmpty && p.repo.isNotEmpty) f = await GH.readFiles(p.repo, p.branch, kWww);
-    f.removeWhere((k, _) => k.endsWith('backend.js'));
+    f.removeWhere((k, _) => k.endsWith('backend.js') || k.endsWith('sdk.js'));
     return f.length >= 3 ? f : _offline();
   }
 
@@ -1318,7 +1367,10 @@ class Job extends ChangeNotifier {
     try {
       String? err = initialErr;
       for (var attempt = 1; attempt <= 3; attempt++) {
+        _features();
         final web = await produce(err);
+        final page = web['$kWww/index.html'];
+        if (page != null) web['$kWww/index.html'] = withSdkTag(page);
         await LocalStore.write(p.id, web);
         _save();
         if (!Session.i.ghLinked) {
@@ -1335,7 +1387,7 @@ class Job extends ChangeNotifier {
         if (p.engine != 'builtin') {
           final kind = p.kind, color = p.color, orientation = p.orientation;
           for (final e in offlineFiles(p, p.history.isEmpty ? p.name : p.history.join('\n')).entries) {
-            files['fallback/${e.key.split('/').last}'] = e.value;
+            files['fallback/${e.key.split('/').last}'] = e.key.endsWith('.html') ? withSdkTag(e.value) : e.value;
           }
           p.kind = kind;
           p.color = color;
@@ -1473,7 +1525,7 @@ class Job extends ChangeNotifier {
   // ── التصدير والنشر ──
   Future<Map<String, String>> _webFiles() async {
     final f = await _current();
-    return {for (final e in f.entries) e.key.split('/').last: e.value, 'backend.js': backendFor(p)};
+    return {for (final e in f.entries) e.key.split('/').last: e.key.endsWith('.html') ? withSdkTag(e.value) : e.value, 'backend.js': backendFor(p), 'sdk.js': sdkFor(p)};
   }
 
   Future<void> _task(Future<void> Function() act) async {
@@ -1549,34 +1601,74 @@ class Job extends ChangeNotifier {
   /// يولّد ملفات الويب بالذكاء الاصطناعي إن وُجد، وإلا بالمولّد المدمج. لا يتوقف البناء عند تعذّر الذكاء الاصطناعي.
   Future<Map<String, String>> _generateAll(String request, {required bool edit}) async {
     if (!edit && p.kind == 'app') p.kind = detectKind(request);
+    if (edit) return _editApp(request);
     // الشبكات الاجتماعية والمتاجر تستخدم المعمارية المدمجة المختبرة، والذكاء الاصطناعي يخصّص هويتها.
     if (p.kind == 'social' || p.kind == 'store') {
-      if (Session.i.hasAi && !edit && !p.custom) await _brand(request);
+      // الوصف المفصّل يُبنى كاملًا بالذكاء الاصطناعي، والقصير يستخدم المعمارية المختبرة.
+      if (Session.i.hasAi && request.length > 280) return _generateOrFallback(request);
+      if (Session.i.hasAi && !p.custom) await _brand(request);
       p.engine = 'builtin';
       return _offline();
     }
-    if (edit && p.engine != 'builtin' && !Session.i.hasAi) {
-      notice = 'تعديل كود هذا التطبيق يحتاج مفتاح ذكاء اصطناعي. بقي التطبيق كما هو.';
-      return _current();
-    }
+    return _generateOrFallback(request);
+  }
+
+  Future<Map<String, String>> _generateOrFallback(String request) async {
     if (Session.i.hasAi) {
       try {
-        final f = await _generateAi(request, edit: edit);
+        final f = await _generateAi(request);
         if (!_healthy(f)) throw AiUnavailable('ملفات ناقصة');
         p.engine = 'ai';
         return f;
       } on AppError catch (e) {
         log('🛟 ${e.msg} — متابعة بنسخة مستقرة.');
-        if (edit && p.engine != 'builtin') {
-          notice = 'تعذّر تطبيق التعديل. بقي التطبيق كما هو.';
-          return _current();
-        }
       }
     } else {
       log('🧩 البناء الاحترافي المدمج يعمل بدون مفاتيح.');
     }
     p.engine = 'builtin';
     return _offline();
+  }
+
+  /// التعديل: يغيّر الكود الحالي نفسه (لا يعيد توليده) فتبقى مفاتيح التخزين والبيانات كما هي.
+  Future<Map<String, String>> _editApp(String request) async {
+    stage = 2;
+    log('📖 قراءة الكود الحالي…');
+    final before = await _current();
+    if (Session.i.hasAi) {
+      final cur = {for (final e in before.entries) e.key.split('/').last: e.value};
+      final code = cur.entries.map((e) => '=== ${e.key} ===\n${e.value}').join('\n');
+      var note = '';
+      for (var i = 0; i < 2; i++) {
+        try {
+          stage = 3;
+          log('✏️ تطبيق التعديل على الكود…');
+          final patch = await _genFile('$kPatchSystem\n$kSdkRules', 'CHANGE REQUEST:\n$request\n\nCURRENT FILES:\n$code\n$note\nFinish with @@DONE', '@@DONE');
+          final next = applyPatch(cur, patch);
+          final out = next == null ? null : {for (final e in next.entries) '$kWww/${e.key}': e.value};
+          if (out != null && _healthy(out)) {
+            p.engine = 'ai';
+            return out;
+          }
+          note = 'Your previous edit blocks did not apply. Copy SEARCH lines exactly and make each unique.';
+        } on AppError catch (e) {
+          log('🛟 ${e.msg}');
+          break;
+        }
+      }
+      notice = 'تعذّر تطبيق التعديل. بقي التطبيق كما هو، جرّب وصفًا أدق.';
+      return before;
+    }
+    if (p.engine == 'builtin') {
+      final next = _offline();
+      final same = next.entries.every((e) => before[e.key] == e.value || before[e.key] == withSdkTag(e.value));
+      if (same && wantsLogin(request) == null && wantsPay(request) == null) {
+        notice = 'بدون مفتاح ذكاء اصطناعي تُطبَّق فقط تعديلات: اللون، المظهر، الأقسام الجاهزة، الدخول والدفع.';
+      }
+      return next;
+    }
+    if (wantsLogin(request) == null && wantsPay(request) == null) notice = 'تعديل كود هذا التطبيق يحتاج مفتاح ذكاء اصطناعي. بقي التطبيق كما هو.';
+    return before;
   }
 
   bool _healthy(Map<String, String> f) {
@@ -1606,65 +1698,73 @@ class Job extends ChangeNotifier {
     return f;
   }
 
-  Future<Map<String, String>> _generateAi(String request, {required bool edit}) async {
-    final cur = <String, String>{};
-    final sys = p.kind == 'game' ? '$kBaseRules\n$kGameRules' : kBaseRules;
-    var plan = '';
-    if (edit) {
-      stage = 2;
-      log('📖 قراءة الكود الحالي…');
-      cur.addAll(await _current());
-      plan = jsonEncode({'name': p.name, 'kind': p.kind, 'color': p.color, 'orientation': p.orientation});
-    } else {
-      stage = 2;
-      log('🧭 تحليل الفكرة والتخطيط…');
-      try {
-        final r = await Session.i.ai(kPlanSystem, request, log: log);
-        final a = r.$1.indexOf('{'), b = r.$1.lastIndexOf('}');
-        final j = Map<String, dynamic>.from(jsonDecode(r.$1.substring(a, b + 1)) as Map);
-        final nm = (j['name'] ?? '').toString().trim();
-        if (nm.isNotEmpty && !p.custom) p.name = nm.runes.length <= 30 ? nm : String.fromCharCodes(nm.runes.take(30));
-        final col = (j['color'] ?? '').toString();
-        if (!p.custom && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(col)) p.color = col;
-        p.kind = j['kind'] == 'game' ? 'game' : 'app';
-        final o = (j['orientation'] ?? 'any').toString();
-        p.orientation = (o == 'portrait' || o == 'landscape') ? o : 'any';
-        plan = jsonEncode(j);
-      } on AppError {
-        rethrow;
-      } catch (_) {
-        plan = jsonEncode({'name': p.name, 'kind': p.kind});
-      }
-      _save();
+  Future<Map<String, String>> _generateAi(String request) async {
+    stage = 2;
+    log('🧭 تحليل الفكرة والتخطيط…');
+    var plan = <String, dynamic>{};
+    try {
+      final r = await _genFile(kPlanSystem, '$request\n\nFinish with @@DONE', '@@DONE');
+      plan = Map<String, dynamic>.from(jsonDecode(r.substring(r.indexOf('{'), r.lastIndexOf('}') + 1)) as Map);
+      final nm = (plan['name'] ?? '').toString().trim();
+      if (nm.isNotEmpty && !p.custom) p.name = nm.runes.length <= 30 ? nm : String.fromCharCodes(nm.runes.take(30));
+      final col = (plan['color'] ?? '').toString();
+      if (!p.custom && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(col)) p.color = col;
+      if (p.kind != 'social' && p.kind != 'store') p.kind = plan['kind'] == 'game' ? 'game' : 'app';
+      final o = (plan['orientation'] ?? 'any').toString();
+      p.orientation = (o == 'portrait' || o == 'landscape') ? o : 'any';
+      if (plan['accounts'] == true && wantsLogin(request) != false) p.login = true;
+      if (wantsPay(request) == null && const ['paid', 'subscription'].contains(plan['monetization'])) p.pay = plan['monetization'] as String;
+    } on AppError {
+      rethrow;
+    } catch (_) {
+      plan = {'name': p.name, 'kind': p.kind};
     }
-    final sysFinal = p.kind == 'game' ? '$kBaseRules\n$kGameRules' : sys;
+    _save();
+    final sys = '$kBaseRules\n$kSdkRules${p.kind == 'game' ? '\n$kGameRules' : ''}';
+    final screens = plan['screens'] is List ? plan['screens'] as List : const [];
+    final base = 'USER REQUEST:\n$request\n\nPLAN:\n${jsonEncode(plan)}\n';
     stage = 3;
-    final base = 'USER REQUEST:\n$request\n\nPLAN:\n$plan\n';
-    String curOf(String n) => edit && cur['$kWww/$n'] != null ? '\nCURRENT FILE $n (apply the requested change, keep everything that already works):\n${cur['$kWww/$n']}\n' : '';
 
-    log('🧱 كتابة الهيكل (1/3)…');
+    log('🧱 كتابة الهيكل…');
     final html = await _genFile(
-      sysFinal,
-      '$base${curOf('index.html')}\nWrite index.html: the STRUCTURE only. Start with <!DOCTYPE html>; include <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">, <link rel="stylesheet" href="style.css"> in head and <script src="app.js"></script> at the end of body. Include every screen/section/overlay (initially hidden ones carry class "hidden"). Give every dynamic or interactive element an id or class that app.js will use. No inline CSS or JS. At most 150 lines. Finish with <!--END-->',
+      sys,
+      '$base\nWrite index.html: the STRUCTURE only. Start with <!DOCTYPE html>; include <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">, <link rel="stylesheet" href="style.css"> in head and <script src="app.js"></script> at the end of body. Include every screen of the plan and the navigation (initially hidden ones carry class "hidden"). Give every dynamic or interactive element an id or class. No inline CSS or JS. Finish with <!--END-->',
       '<!--END-->',
       html: true,
     );
 
-    log('⚙️ كتابة المنطق (2/3)…');
-    final js = await _genFile(
-      sysFinal,
-      '$base${curOf('app.js')}\nHere is the final index.html (use ONLY ids/classes that exist in it):\n$html\nWrite app.js: ALL the logic of the ${p.kind == 'game' ? 'game' : 'app'}, complete and working. Initialize after DOMContentLoaded. Keep the code compact but complete. Finish with /*END*/',
+    // التطبيقات الكبيرة: نواة ثم دفعات شاشات (3 لكل دفعة). الألعاب ملف واحد متماسك.
+    final batches = <List>[
+      if (p.kind != 'game' && screens.length > 3)
+        for (var i = 0; i < screens.length && i < 12; i += 3) screens.sublist(i, min(i + 3, min(screens.length, 12))),
+    ];
+    log('⚙️ كتابة المنطق…');
+    var js = await _genFile(
+      sys,
+      batches.isEmpty
+          ? '$base\nHere is index.html (use ONLY ids/classes that exist in it):\n$html\nWrite app.js: ALL the logic, complete and working. Initialize after DOMContentLoaded. Finish with /*END*/'
+          : '$base\nHere is index.html:\n$html\nWrite the CORE of app.js only: define window.App = {store (localStorage, keys prefixed "app:"), ui helpers, register(screenId, init), go(screenId)}, wire navigation, and on DOMContentLoaded run every registered init. Screen logic is added later in separate blocks. Finish with /*END*/',
       '/*END*/',
     );
+    final core = js;
+    for (var i = 0; i < batches.length; i++) {
+      log('🧩 دفعة الشاشات ${i + 1}/${batches.length}…');
+      final part = await _genFile(
+        sys,
+        '$base\nindex.html:\n$html\nCORE already written:\n$core\nWrite the complete logic for ONLY these screens: ${jsonEncode(batches[i])}\nOutput one IIFE ";(function(){ ... })();" that uses window.App.register. Do not redefine the core. Finish with /*END*/',
+        '/*END*/',
+      );
+      js = '$js\n$part';
+    }
 
-    log('🎨 كتابة التصميم (3/3)…');
+    log('🎨 كتابة التصميم…');
     final classes = <String>{
       ...RegExp(r'''classList\.(?:add|remove|toggle|contains)\(\s*['"]([\w-]+)['"]''').allMatches(js).map((m) => m.group(1)!),
       ...RegExp(r'''className\s*=\s*['"]([^'"]+)['"]''').allMatches(js).expand((m) => m.group(1)!.split(' ')),
     }..removeWhere((e) => e.isEmpty);
     final css = await _genFile(
-      sysFinal,
-      '$base${curOf('style.css')}\nHere is the final index.html:\n$html\nClasses toggled or created by JavaScript: ${classes.join(', ')}\nWrite style.css: a modern polished responsive design using the theme color ${p.color}, readable on small phones, RTL-safe (use logical properties), full-screen layout without page scroll for games, with .hidden{display:none!important}. Style every id/class in the HTML and the JS classes above. Finish with /*END*/',
+      sys,
+      '$base\nHere is index.html:\n$html\nClasses toggled or created by JavaScript: ${classes.join(', ')}\nWrite style.css following the plan\'s distinct visual identity with theme color ${p.color}: modern, responsive, readable on small phones, RTL-safe (logical properties), full-screen without page scroll for games, with .hidden{display:none!important}. Finish with /*END*/',
       '/*END*/',
     );
     final page = html.contains('backend.js') ? html : html.replaceFirst(RegExp(r'<script[^>]*app\.js'), '<script src="backend.js" data-fab="1"></script>\n<script src="app.js');

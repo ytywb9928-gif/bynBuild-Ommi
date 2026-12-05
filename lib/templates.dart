@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'cloud.dart';
 import 'core.dart';
+import 'sdk.dart';
 
 /// مسار ملفات الويب التي يولّدها الذكاء الاصطناعي داخل مشروع أندرويد.
 const String kWww = 'app/src/main/assets/www';
@@ -16,6 +17,7 @@ Map<String, String> projectFiles(Project p, {bool customIcon = false}) {
   String sub(String s) => s
       .replaceAll('__APPID__', p.appId)
       .replaceAll('__COLOR__', color)
+      .replaceAll('__SCHEME__', authScheme(p))
       .replaceAll('__GAME__', game ? 'true' : 'false')
       .replaceAll('__ORIENT__', orient)
       .replaceAll('__ICON__', customIcon ? 'ic_user' : 'ic_launcher')
@@ -29,6 +31,7 @@ Map<String, String> projectFiles(Project p, {bool customIcon = false}) {
     'app/src/main/java/com/forge/webapp/MainActivity.kt': sub(_activity),
     'app/src/main/res/drawable/ic_launcher.xml': sub(_icon),
     '$kWww/backend.js': backendFor(p),
+    '$kWww/sdk.js': sdkFor(p),
     'server/server.js': kServerJs,
     'server/test.js': kServerTest,
     'server/package.json': kServerPkg,
@@ -140,11 +143,18 @@ const String _manifest = r'''
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="__ORIENT__"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="__SCHEME__"/>
             </intent-filter>
         </activity>
     </application>
@@ -177,6 +187,15 @@ class MainActivity : Activity() {
     private var chooser: ValueCallback<Array<Uri>>? = null
 
     inner class Bridge {
+        @JavascriptInterface
+        fun open(url: String) {
+            if (!url.startsWith("https://")) return
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: Exception) {
+            }
+        }
+
         @JavascriptInterface
         fun vibrate(ms: Int) {
             try {
@@ -220,7 +239,11 @@ class MainActivity : Activity() {
         s.setSupportZoom(false)
         s.builtInZoomControls = false
         web.addJavascriptInterface(Bridge(), "Android")
-        web.webViewClient = WebViewClient()
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                deliver()
+            }
+        }
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
                 chooser?.onReceiveValue(null)
@@ -241,6 +264,19 @@ class MainActivity : Activity() {
             }
         }
         web.loadUrl("file:///android_asset/www/index.html")
+    }
+
+    private fun deliver() {
+        val data = intent?.data ?: return
+        if (data.scheme != "__SCHEME__") return
+        web.evaluateJavascript("window.AF&&AF.auth._link(" + org.json.JSONObject.quote(data.toString()) + ")", null)
+        intent.data = null
+    }
+
+    override fun onNewIntent(newIntent: Intent) {
+        super.onNewIntent(newIntent)
+        intent = newIntent
+        deliver()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
