@@ -1,7 +1,7 @@
 name: appforge
 description: AppForge - حوّل فكرتك إلى تطبيق أو لعبة أندرويد جاهزة للتثبيت
 publish_to: none
-version: 2.0.0+1
+version: 3.0.0+3
 environment:
   sdk: ">=3.4.0 <4.0.0"
 dependencies:
@@ -17,5 +17,7 @@ dependencies:
   archive: 3.6.1
   crypto: 3.0.6
   flutter_local_notifications: 17.2.4
+  image_picker: 1.1.2
+  speech_to_text: 7.0.0
 flutter:
   uses-material-design: true

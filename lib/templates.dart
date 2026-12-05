@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'cloud.dart';
 import 'core.dart';
 
 /// مسار ملفات الويب التي يولّدها الذكاء الاصطناعي داخل مشروع أندرويد.
@@ -5,8 +8,8 @@ const String kWww = 'app/src/main/assets/www';
 
 String _xml(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 
-/// كل ملفات مشروع أندرويد (WebView + Gradle) ما عدا ملفات الويب نفسها.
-Map<String, String> projectFiles(Project p) {
+/// كل ملفات المشروع (أندرويد + طبقة الخادم) ما عدا ملفات الويب الثلاثة.
+Map<String, String> projectFiles(Project p, {bool customIcon = false}) {
   final color = RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(p.color) ? p.color : '#7c5cff';
   final game = p.kind == 'game';
   final orient = p.orientation == 'portrait' ? 'portrait' : (p.orientation == 'landscape' ? 'sensorLandscape' : 'unspecified');
@@ -15,7 +18,8 @@ Map<String, String> projectFiles(Project p) {
       .replaceAll('__COLOR__', color)
       .replaceAll('__GAME__', game ? 'true' : 'false')
       .replaceAll('__ORIENT__', orient)
-      .replaceAll('__NAME__', _xml(p.name.isEmpty ? 'App' : p.name));
+      .replaceAll('__ICON__', customIcon ? 'ic_user' : 'ic_launcher')
+      .replaceAll('__NAME__', _xml(p.name.isEmpty ? 'App' : p.name).replaceAll('@', r'\@').replaceAll('?', r'\?'));
   return {
     'settings.gradle': _settings,
     'build.gradle': _rootGradle,
@@ -24,11 +28,20 @@ Map<String, String> projectFiles(Project p) {
     'app/src/main/AndroidManifest.xml': sub(_manifest),
     'app/src/main/java/com/forge/webapp/MainActivity.kt': sub(_activity),
     'app/src/main/res/drawable/ic_launcher.xml': sub(_icon),
+    '$kWww/backend.js': backendFor(p),
+    'server/server.js': kServerJs,
+    'server/test.js': kServerTest,
+    'server/package.json': kServerPkg,
+    'server/Dockerfile': kServerDocker,
+    'server/README.md': kServerReadme,
+    'appforge-spec.json': jsonEncode({'name': p.name, 'kind': p.kind, 'color': color, 'orientation': p.orientation, 'engine': p.engine, 'idea': p.history.join('\n')}),
     '.github/workflows/build.yml': _workflow,
-    '.gitignore': 'build/\n.gradle/\nlocal.properties\n*.apk\n',
-    'README.md': '# ${p.name}\n\nBuilt by AppForge. Offline WebView app: web files in `$kWww`.\n',
+    '.gitignore': 'build/\n.gradle/\nlocal.properties\n*.apk\nserver/data/\n',
+    'README.md': '# ${p.name}\n\nBuilt by AppForge. Web files: `$kWww`. Backend: `server/`.\n',
   };
 }
+
+String backendFor(Project p) => kBackendJs.replaceAll('__NS__', p.id);
 
 const String _settings = r'''
 pluginManagement {
@@ -115,9 +128,12 @@ const String _manifest = r'''
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <application
         android:label="__NAME__"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@drawable/__ICON__"
+        android:usesCleartextTraffic="true"
         android:allowBackup="true"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -141,7 +157,9 @@ package com.forge.webapp
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -149,12 +167,14 @@ import android.os.Vibrator
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private var chooser: ValueCallback<Array<Uri>>? = null
 
     inner class Bridge {
         @JavascriptInterface
@@ -201,8 +221,34 @@ class MainActivity : Activity() {
         s.builtInZoomControls = false
         web.addJavascriptInterface(Bridge(), "Android")
         web.webViewClient = WebViewClient()
-        web.webChromeClient = WebChromeClient()
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
+                chooser?.onReceiveValue(null)
+                chooser = callback
+                return try {
+                    val intent = params!!.createIntent()
+                    val types = params.acceptTypes.flatMap { it.split(",") }.map { it.trim() }.filter { it.contains("/") }
+                    if (types.size > 1) {
+                        intent.type = "*/*"
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+                    }
+                    startActivityForResult(intent, 7)
+                    true
+                } catch (e: Exception) {
+                    chooser = null
+                    false
+                }
+            }
+        }
         web.loadUrl("file:///android_asset/www/index.html")
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7) {
+            chooser?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            chooser = null
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -266,9 +312,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Check JS
+      - name: Self-check and auto-heal
         run: |
-          for f in app/src/main/assets/www/*.js; do node --check "$f"; done
+          W=app/src/main/assets/www
+          check() { for f in $W/*.js; do node --check "$f" || return 1; done; }
+          rm -f healed.txt
+          if ! check; then
+            [ -d fallback ] || exit 1
+            cp fallback/* $W/
+            check
+            echo healed > healed.txt
+          fi
+          node server/test.js
       - name: Signing key
         run: |
           if [ ! -f keystore/app.keystore ]; then
@@ -293,5 +348,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" app.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Build ${{ github.run_number }}" --notes "APK built by AppForge"
+          gh release create "build-${{ github.run_number }}" app.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Build ${{ github.run_number }}" --notes "APK built by AppForge $(cat healed.txt 2>/dev/null)"
 ''';

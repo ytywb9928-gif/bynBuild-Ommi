@@ -13,7 +13,7 @@ if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
     color = '#7c5cff'
 
 ALLOWED = {'INTERNET', 'ACCESS_NETWORK_STATE', 'VIBRATE', 'WAKE_LOCK',
-           'POST_NOTIFICATIONS', 'CAMERA', 'REQUEST_INSTALL_PACKAGES'}
+           'POST_NOTIFICATIONS', 'CAMERA', 'REQUEST_INSTALL_PACKAGES', 'RECORD_AUDIO'}
 perms = [p for p in cfg.get('permissions', []) if p in ALLOWED]
 
 # ---------- Manifest ----------
@@ -30,6 +30,14 @@ if cfg.get('queries') and '</queries>' in t:
          '            <data android:scheme="https"/>\n'
          '        </intent>\n    ')
     t = t.replace('</queries>', q + '</queries>', 1)
+if cfg.get('speech') and 'android.speech.RecognitionService' not in t:
+    q = ('    <intent>\n'
+         '            <action android:name="android.speech.RecognitionService"/>\n'
+         '        </intent>\n    ')
+    if '</queries>' in t:
+        t = t.replace('</queries>', q + '</queries>', 1)
+    else:
+        t = t.replace('<application', '<queries>\n    ' + q + '</queries>\n    <application', 1)
 # ---------- Deep Link: appforge://openrouter/callback ----------
 if 'android:scheme="appforge"' not in t:
     filt = ('        <intent-filter>\n'

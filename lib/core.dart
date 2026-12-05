@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
@@ -13,6 +14,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'notify.dart';
+import 'offline.dart';
+import 'store.dart';
 import 'templates.dart';
 
 // ───────────────────────── أخطاء ─────────────────────────
@@ -23,6 +26,11 @@ class AppError implements Exception {
   AppError(this.msg, {this.auth = false, this.code});
   @override
   String toString() => msg;
+}
+
+/// يُرمى عند تعذّر كل مزوّدي الذكاء الاصطناعي؛ عندها يُكمل البناء بالمولّد المدمج.
+class AiUnavailable extends AppError {
+  AiUnavailable(super.msg);
 }
 
 String errText(Object e) {
@@ -45,6 +53,7 @@ const String kOrCallback = 'appforge://openrouter/callback';
 const String kAiModel = 'openrouter/free';
 const List<String> kAiFallback = ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free'];
 const int kMaxTokens = 3500;
+const List<String> kGeminiModels = ['gemini-2.5-flash', 'gemini-flash-latest'];
 
 class DeviceCode {
   final String deviceCode, userCode, uri;
@@ -63,15 +72,26 @@ class Session extends ChangeNotifier {
   bool orPending = false;
   String? linkError;
   String _lastCode = '';
-  String ghClientId = '';
+  String ghClientId = '', geminiKey = '';
+  bool autoUpload = true;
   bool _deviceDone = false;
+  int _gen = 0;
+
+  /// يزداد عند تسجيل الخروج حتى تتوقف كل العمليات المرتبطة بالحساب القديم.
+  int epoch = 0;
+  String customUrl = '', customKey = '', customModel = '';
+  bool get customLinked => customKey.isNotEmpty && customUrl.isNotEmpty && customModel.isNotEmpty;
 
   /// Client ID المحقون وقت البناء (GH_CLIENT_ID) له الأولوية، وإلا المحفوظ يدويًا.
   String get clientId => kGithubClientId.isNotEmpty ? kGithubClientId : ghClientId;
 
   bool get ghLinked => token.isNotEmpty;
   bool get aiLinked => aiKey.isNotEmpty;
-  bool get ready => ghLinked && aiLinked;
+  bool get geminiLinked => geminiKey.isNotEmpty;
+  bool get hasAi => aiLinked || geminiLinked || customLinked;
+
+  /// الجاهزية تتطلب GitHub فقط (يبني الـ APK)؛ مفاتيح الذكاء الاصطناعي اختيارية.
+  bool get ready => ghLinked;
 
   Future<void> load() async {
     prefs = await SharedPreferences.getInstance();
@@ -79,12 +99,18 @@ class Session extends ChangeNotifier {
     login = prefs.getString('login') ?? '';
     aiKey = prefs.getString('aiKey') ?? '';
     ghClientId = prefs.getString('ghClientId') ?? '';
+    geminiKey = prefs.getString('geminiKey') ?? '';
+    autoUpload = prefs.getBool('autoUpload') ?? true;
+    customUrl = prefs.getString('customUrl') ?? '';
+    customKey = prefs.getString('customKey') ?? '';
+    customModel = prefs.getString('customModel') ?? '';
   }
 
   Future<void> _persist() async {
     await prefs.setString('token', token);
     await prefs.setString('login', login);
     await prefs.setString('aiKey', aiKey);
+    await prefs.setString('geminiKey', geminiKey);
   }
 
   /// يتأكد بصمت أن الربطين ما زالا صالحين (لا يمسح شيئًا عند انقطاع الإنترنت).
@@ -112,11 +138,90 @@ class Session extends ChangeNotifier {
     }
   }
 
+  /// تسجيل خروج كامل: يمسح التوكن والحساب ويصفّر ربط المستودعات.
+  Future<void> logoutGithub() async {
+    epoch++;
+    cancelDevice();
+    token = '';
+    login = '';
+    _deviceDone = false;
+    await prefs.remove('token');
+    await prefs.remove('login');
+    Job.resetAll();
+    Projects.i.detachRepos((_) => true);
+    notifyListeners();
+  }
+
+  /// يتحقق من مزوّد متوافق مع OpenAI (رابط + مفتاح + اسم الموديل) ثم يحفظه.
+  Future<void> saveCustom(String url, String key, String model) async {
+    final u = url.trim().replaceAll(RegExp(r'/+$'), ''), k = key.trim(), m = model.trim();
+    if (!u.startsWith('https://') || k.isEmpty || m.isEmpty) throw AppError('أدخل رابطًا يبدأ بـ https:// والمفتاح واسم الموديل.');
+    final res = await http.get(Uri.parse('$u/models'), headers: {'Authorization': 'Bearer $k'}).timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) throw AppError('تعذّر التحقق من المفتاح (${res.statusCode}).');
+    await _setCustom(u, k, m);
+  }
+
+  Future<void> unlinkCustom() => _setCustom('', '', '');
+
+  Future<void> _setCustom(String u, String k, String m) async {
+    customUrl = u;
+    customKey = k;
+    customModel = m;
+    await prefs.setString('customUrl', u);
+    await prefs.setString('customKey', k);
+    await prefs.setString('customModel', m);
+    notifyListeners();
+  }
+
   Future<void> unlinkGithub() async {
     token = '';
     login = '';
     await _persist();
     notifyListeners();
+  }
+
+  Future<void> setAutoUpload(bool v) async {
+    autoUpload = v;
+    await prefs.setBool('autoUpload', v);
+    notifyListeners();
+  }
+
+  Future<void> unlinkGemini() async {
+    geminiKey = '';
+    await _persist();
+    notifyListeners();
+  }
+
+  /// يتحقق فورًا من مفتاح Gemini (طلب قراءة قائمة الموديلات) ثم يحفظه محليًا.
+  Future<void> saveGeminiKey(String input) async {
+    final k = input.replaceAll(RegExp(r'\s+'), '');
+    if (k.isEmpty) throw AppError('الصق مفتاح Gemini أولًا.');
+    if (!RegExp(r'^AIza[0-9A-Za-z_\-]{20,}$').hasMatch(k)) throw AppError('مفتاح Gemini غير صحيح: يبدأ عادةً بـ AIza.');
+    http.Response res;
+    try {
+      res = await http
+          .get(Uri.parse('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1'), headers: {'x-goog-api-key': k})
+          .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw AppError('انتهت مهلة الاتصال. تحقق من الإنترنت وأعد المحاولة.');
+    } catch (_) {
+      throw AppError('لا يوجد اتصال بالإنترنت.');
+    }
+    if (res.statusCode == 200) {
+      geminiKey = k;
+      await _persist();
+      Notifier.i.info('تم حفظ مفتاح Gemini ✅');
+      notifyListeners();
+      return;
+    }
+    if (res.statusCode == 400 || res.statusCode == 401 || res.statusCode == 403) throw AppError('مفتاح Gemini غير صالح أو غير مفعّل.');
+    if (res.statusCode == 429) throw AppError('طلبات كثيرة. انتظر قليلًا ثم أعد المحاولة.');
+    throw AppError('تعذّر التحقق من مفتاح Gemini (${res.statusCode}).');
+  }
+
+  Future<void> clearAppData() async {
+    await prefs.remove('projects');
+    Projects.i.clear();
   }
 
   Future<void> unlinkAi() async {
@@ -135,6 +240,7 @@ class Session extends ChangeNotifier {
   }
 
   Future<DeviceCode> startDevice() async {
+    _gen++;
     _cancel = false;
     _deviceDone = false;
     if (clientId.isEmpty) throw AppError('أدخل الـ Client ID أو التوكن في الأسفل لإتمام ربط GitHub.');
@@ -171,7 +277,10 @@ class Session extends ChangeNotifier {
     );
   }
 
-  void cancelDevice() => _cancel = true;
+  void cancelDevice() {
+    _cancel = true;
+    _gen++;
+  }
 
   /// خطوة تحقق واحدة: 'ok' نجاح، 'pending' بانتظار الموافقة، 'slow' أبطئ.
   Future<String> _deviceStep(DeviceCode d) async {
@@ -193,6 +302,7 @@ class Session extends ChangeNotifier {
     if (j is! Map) return 'pending';
     final t = j['access_token']?.toString();
     if (t != null && t.isNotEmpty) {
+      if (_cancel) throw AppError('تم إلغاء الربط.');
       await _acceptToken(t);
       _deviceDone = true;
       return 'ok';
@@ -226,12 +336,13 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> pollDevice(DeviceCode d) async {
+    final gen = _gen;
     var wait = d.interval < 5 ? 5 : d.interval;
     final end = DateTime.now().add(Duration(seconds: d.expiresIn));
     while (DateTime.now().isBefore(end)) {
       await Future.delayed(Duration(seconds: wait));
       if (_deviceDone) return;
-      if (_cancel) throw AppError('تم إلغاء الربط.');
+      if (_cancel || gen != _gen) throw AppError('تم إلغاء الربط.');
       String r;
       try {
         r = await _deviceStep(d);
@@ -264,6 +375,7 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> _acceptToken(String t) async {
+    final ep = epoch;
     final res = await http.get(Uri.parse('https://api.github.com/user'), headers: {
       'Authorization': 'Bearer $t',
       'Accept': 'application/vnd.github+json',
@@ -274,9 +386,11 @@ class Session extends ChangeNotifier {
     final j = jsonDecode(utf8.decode(res.bodyBytes));
     final l = (j is Map ? j['login'] : null)?.toString() ?? '';
     if (l.isEmpty) throw AppError('تعذّر قراءة حساب GitHub.');
+    if (ep != epoch) throw AppError('تم إلغاء الربط.');
     token = t;
     login = l;
     await _persist();
+    Projects.i.detachRepos((repo) => repo.split('/').first.toLowerCase() != l.toLowerCase());
     Notifier.i.info('تم الربط بنجاح ✅');
     notifyListeners();
   }
@@ -413,10 +527,10 @@ class Session extends ChangeNotifier {
   }
 
   // ── استدعاء الذكاء الاصطناعي: openrouter/free و max_tokens 3500 ──
-  Future<(String, bool)> _chat(String model, String system, String prompt) async {
+  Future<(String, bool)> _chat(String model, String system, String prompt, {bool custom = false}) async {
     final res = await http
-        .post(Uri.parse('https://openrouter.ai/api/v1/chat/completions'),
-            headers: {'content-type': 'application/json', 'authorization': 'Bearer $aiKey', 'X-Title': 'AppForge'},
+        .post(Uri.parse(custom ? '$customUrl/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions'),
+            headers: {'content-type': 'application/json', 'authorization': 'Bearer ${custom ? customKey : aiKey}', 'X-Title': 'AppForge'},
             body: jsonEncode({
               'model': model,
               'max_tokens': kMaxTokens,
@@ -449,36 +563,115 @@ class Session extends ChangeNotifier {
     return ('', false);
   }
 
-  /// يجرّب الموديلات المجانية ويعيد المحاولة عند حد المعدل. يرجع (النص، هل انقطع بسبب الحد).
+  // ── Gemini: generateContent مع maxOutputTokens = 3500 ──
+  Future<(String, bool)> _gemini(String model, String system, String prompt, {(String, String)? image}) async {
+    final res = await http
+        .post(Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
+            headers: {'content-type': 'application/json', 'x-goog-api-key': geminiKey},
+            body: jsonEncode({
+              'systemInstruction': {
+                'parts': [
+                  {'text': system}
+                ]
+              },
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': prompt},
+                    if (image != null) {'inlineData': {'mimeType': image.$1, 'data': image.$2}},
+                  ]
+                }
+              ],
+              'generationConfig': {'maxOutputTokens': kMaxTokens, 'temperature': 0.7},
+            }))
+        .timeout(const Duration(minutes: 4));
+    dynamic j;
+    try {
+      j = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {
+      throw AppError('رد غير مفهوم من الذكاء الاصطناعي (${res.statusCode}).', code: res.statusCode);
+    }
+    if (j is! Map) throw AppError('رد غير مفهوم من الذكاء الاصطناعي.', code: res.statusCode);
+    if (res.statusCode >= 400 || j['error'] != null) {
+      final e = j['error'];
+      final msg = (e is Map ? e['message'] : e)?.toString() ?? 'HTTP ${res.statusCode}';
+      final code = res.statusCode >= 400 ? res.statusCode : 500;
+      final badKey = code == 401 || (code == 400 && msg.toLowerCase().contains('api key')) || (code == 403 && msg.toLowerCase().contains('api key'));
+      throw AppError('الذكاء الاصطناعي ($code): $msg', auth: badKey, code: code);
+    }
+    final cands = j['candidates'];
+    if (cands is List && cands.isNotEmpty && cands[0] is Map) {
+      final c0 = cands[0] as Map;
+      final parts = (c0['content'] is Map ? (c0['content'] as Map)['parts'] : null);
+      final text = parts is List ? parts.map((x) => x is Map ? (x['text'] ?? '').toString() : '').join() : '';
+      return (text, c0['finishReason'] == 'MAX_TOKENS');
+    }
+    return ('', false);
+  }
+
+  /// يحوّل صورة تصميم إلى وصف تطبيق (يتطلب مفتاح Gemini).
+  Future<String> describeImage(Uint8List bytes, String mime) async {
+    if (!geminiLinked) throw AppError('تحليل الصورة يحتاج مفتاح Gemini.');
+    final r = await _gemini(kGeminiModels.first, 'You turn UI screenshots into concise app specifications.',
+        'Describe in Arabic, in under 120 words, the app to build from this design: its type, screens, features and main color as #RRGGBB. Output only the description.',
+        image: (mime, base64Encode(bytes)));
+    if (r.$1.trim().isEmpty) throw AppError('رد فارغ من الذكاء الاصطناعي.');
+    return r.$1.trim();
+  }
+
+  /// يجرّب Gemini (إن وُجد) ثم OpenRouter، ويعيد المحاولة عند حد المعدل.
+  /// يرجع (النص، هل انقطع بسبب الحد). يرمي AiUnavailable إذا تعذّر كل شيء.
   Future<(String, bool)> ai(String system, String prompt, {void Function(String)? log}) async {
-    if (aiKey.isEmpty) throw AppError('اربط الذكاء الاصطناعي أولًا.', auth: true);
+    if (!hasAi) throw AiUnavailable('لا يوجد ذكاء اصطناعي مربوط.');
     AppError? last;
     for (var pass = 0; pass < 3; pass++) {
       var rate = false;
-      for (final m in kAiFallback) {
+      final plan = <(String, String)>[
+        if (geminiLinked) for (final m in kGeminiModels) ('Gemini', m),
+        if (aiLinked) for (final m in kAiFallback) ('OpenRouter', m),
+        if (customLinked) ('API', customModel),
+      ];
+      if (plan.isEmpty) break;
+      for (final (who, m) in plan) {
+        if (who == 'Gemini' ? !geminiLinked : (who == 'API' ? !customLinked : !aiLinked)) continue;
         try {
-          final r = await _chat(m, system, prompt);
+          final r = who == 'Gemini' ? await _gemini(m, system, prompt) : await _chat(m, system, prompt, custom: who == 'API');
           if (r.$1.trim().isNotEmpty) return r;
           last = AppError('رد فارغ من الذكاء الاصطناعي.');
         } on AppError catch (e) {
           last = e;
           if (e.auth) {
-            await unlinkAi();
-            rethrow;
+            if (who == 'Gemini') {
+              await unlinkGemini();
+            } else if (who == 'API') {
+              await unlinkCustom();
+            } else {
+              await unlinkAi();
+            }
+            log?.call('🔑 مفتاح $who لم يعد صالحًا.');
+            continue;
           }
           if (e.code == 429) rate = true;
           log?.call('↪️ تعذّر الموديل ($m) — تجربة بديل…');
         } on TimeoutException {
           last = AppError('انتهت مهلة الاتصال بالذكاء الاصطناعي.');
           log?.call('↪️ انتهت مهلة الموديل ($m) — تجربة بديل…');
+        } on SocketException {
+          last = AppError('لا يوجد اتصال بالإنترنت.');
+          log?.call('↪️ لا يوجد اتصال بالإنترنت.');
+        } on http.ClientException {
+          last = AppError('لا يوجد اتصال بالإنترنت.');
+          log?.call('↪️ لا يوجد اتصال بالإنترنت.');
         }
       }
+      if (!hasAi) break;
       if (pass < 2) {
-        log?.call(rate ? '⏳ حد معدل الطلبات المجاني، إعادة المحاولة بعد قليل…' : '⏳ إعادة المحاولة…');
+        log?.call(rate ? '⏳ حد معدل الطلبات، إعادة المحاولة بعد قليل…' : '⏳ إعادة المحاولة…');
         await Future.delayed(Duration(seconds: rate ? 15 : 4));
       }
     }
-    throw last ?? AppError('فشل الاتصال بالذكاء الاصطناعي.');
+    throw AiUnavailable(last?.msg ?? 'فشل الاتصال بالذكاء الاصطناعي.');
   }
 }
 
@@ -493,7 +686,26 @@ class GH {
         ...?extra,
       };
 
+  /// طلبات القراءة تُعاد تلقائيًا عند انقطاع الشبكة أو أخطاء الخادم المؤقتة.
   static Future<dynamic> api(String method, String path, {Object? body, Map<String, String>? headers, bool raw = false}) async {
+    for (var i = 0;; i++) {
+      try {
+        return await _once(method, path, body: body, headers: headers, raw: raw);
+      } on AppError catch (e) {
+        if (method != 'GET' || i >= 3 || (e.code ?? 0) < 500) rethrow;
+      } on SocketException {
+        if (method != 'GET' || i >= 3) rethrow;
+      } on TimeoutException {
+        if (method != 'GET' || i >= 3) rethrow;
+      } on http.ClientException {
+        if (method != 'GET' || i >= 3) rethrow;
+      }
+      await Future.delayed(Duration(seconds: 2 << i));
+    }
+  }
+
+  static Future<dynamic> _once(String method, String path, {Object? body, Map<String, String>? headers, bool raw = false}) async {
+    final used = Session.i.token;
     final req = http.Request(method, Uri.parse(path.startsWith('http') ? path : 'https://api.github.com$path'));
     req.headers.addAll(_h(headers));
     if (body != null) {
@@ -502,7 +714,7 @@ class GH {
     }
     final res = await http.Response.fromStream(await _c.send(req).timeout(const Duration(seconds: 60)));
     if (res.statusCode == 401) {
-      await Session.i.unlinkGithub();
+      if (used == Session.i.token) await Session.i.unlinkGithub();
       throw AppError('انتهى ربط GitHub. أعد الربط.', auth: true, code: 401);
     }
     if (res.statusCode >= 400) {
@@ -523,7 +735,44 @@ class GH {
   }
 
   /// يدفع الملفات في commit واحد ويرجع sha.
-  static Future<String> push(String repo, String branch, Map<String, String> files, String msg) async {
+  static Future<String> push(String repo, String branch, Map<String, String> files, String msg, {Map<String, List<int>> binary = const {}}) async {
+    for (var i = 0;; i++) {
+      try {
+        return await _push(repo, branch, files, msg, binary);
+      } on AppError catch (e) {
+        if (e.code != 422 || i >= 2) rethrow;
+        await Future.delayed(const Duration(seconds: 3));
+      }
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> _blobs(String repo, Map<String, List<int>> binary) async => [
+        for (final e in binary.entries)
+          {'path': e.key, 'mode': '100644', 'type': 'blob', 'sha': (await api('POST', '/repos/$repo/git/blobs', body: {'content': base64Encode(e.value), 'encoding': 'base64'}))['sha']},
+      ];
+
+  /// ينشر نسخة الويب على فرع gh-pages ويفعّل GitHub Pages ويرجع الرابط.
+  static Future<String> pages(String repo, Map<String, String> files) async {
+    final t = await api('POST', '/repos/$repo/git/trees', body: {
+      'tree': [for (final e in {...files, '.nojekyll': '\n'}.entries) {'path': e.key, 'mode': '100644', 'type': 'blob', 'content': e.value}]
+    });
+    final c = await api('POST', '/repos/$repo/git/commits', body: {'message': 'AppForge web', 'tree': t['sha'], 'parents': <String>[]});
+    try {
+      await api('POST', '/repos/$repo/git/refs', body: {'ref': 'refs/heads/gh-pages', 'sha': c['sha']});
+    } on AppError catch (e) {
+      if (e.code != 422) rethrow;
+      await api('PATCH', '/repos/$repo/git/refs/heads/gh-pages', body: {'sha': c['sha'], 'force': true});
+    }
+    try {
+      await api('POST', '/repos/$repo/pages', body: {'source': {'branch': 'gh-pages', 'path': '/'}});
+    } on AppError catch (e) {
+      if (e.code != 409) rethrow;
+    }
+    final parts = repo.split('/');
+    return 'https://${parts[0].toLowerCase()}.github.io/${parts[1]}/';
+  }
+
+  static Future<String> _push(String repo, String branch, Map<String, String> files, String msg, Map<String, List<int>> binary) async {
     dynamic ref;
     for (var i = 0; i < 8; i++) {
       try {
@@ -542,6 +791,7 @@ class GH {
     final commit = await api('GET', '/repos/$repo/git/commits/$parent');
     final tree = <Map<String, dynamic>>[
       for (final e in files.entries) {'path': e.key, 'mode': '100644', 'type': 'blob', 'content': e.value},
+      ...await _blobs(repo, binary),
     ];
     final t = await api('POST', '/repos/$repo/git/trees', body: {'base_tree': commit['tree']['sha'], 'tree': tree});
     final c = await api('POST', '/repos/$repo/git/commits', body: {'message': msg, 'tree': t['sha'], 'parents': [parent]});
@@ -616,6 +866,9 @@ String _rid(int n) {
 
 class Project {
   String id, name, color, kind, orientation, appId, repo, branch, apk, status, created;
+  String upload, uploadedAt, releaseUrl; // upload: none | uploading | uploaded | failed
+  String engine = 'builtin', webUrl = ''; // engine: builtin | ai | remix
+  bool custom = false, community = false;
   int run;
   List<String> history;
 
@@ -631,6 +884,9 @@ class Project {
     this.apk = '',
     this.status = 'new',
     this.created = '',
+    this.upload = 'none',
+    this.uploadedAt = '',
+    this.releaseUrl = '',
     this.run = 0,
     List<String>? history,
   }) : history = history ?? [];
@@ -647,8 +903,15 @@ class Project {
         'apk': apk,
         'status': status,
         'created': created,
+        'upload': upload,
+        'uploadedAt': uploadedAt,
+        'releaseUrl': releaseUrl,
         'run': run,
         'history': history,
+        'engine': engine,
+        'webUrl': webUrl,
+        'custom': custom,
+        'community': community,
       };
 
   factory Project.fromJson(Map<String, dynamic> j) => Project(
@@ -663,9 +926,16 @@ class Project {
         apk: j['apk'] ?? '',
         status: j['status'] ?? 'new',
         created: j['created'] ?? '',
+        upload: j['upload'] == 'uploading' ? 'none' : (j['upload'] ?? 'none'),
+        uploadedAt: j['uploadedAt'] ?? '',
+        releaseUrl: j['releaseUrl'] ?? '',
         run: j['run'] ?? 0,
         history: List<String>.from(j['history'] ?? []),
-      );
+      )
+        ..engine = j['engine'] ?? 'builtin'
+        ..webUrl = j['webUrl'] ?? ''
+        ..custom = j['custom'] == true
+        ..community = j['community'] == true;
 }
 
 class Projects extends ChangeNotifier {
@@ -687,17 +957,74 @@ class Projects extends ChangeNotifier {
     notifyListeners();
   }
 
-  Project create(String idea) {
+  Project create(String idea, {String? title, String kind = 'app'}) {
     final first = idea.trim().split(RegExp(r'[\n.!؟]')).first.trim();
     final p = Project(
       id: _rid(10),
-      name: first.runes.length <= 30 ? first : String.fromCharCodes(first.runes.take(30)),
+      name: title ?? (first.runes.length <= 30 ? first : String.fromCharCodes(first.runes.take(30))),
+      kind: kind,
       appId: 'com.forge.a${_rid(8)}',
       created: DateTime.now().toIso8601String().substring(0, 10),
     );
     items.insert(0, p);
     save();
     return p;
+  }
+
+  /// يفصل المشاريع عن مستودعات حساب سابق (تبقى الملفات المولّدة على الجهاز).
+  void detachRepos(bool Function(String repo) test) {
+    var changed = false;
+    for (final p in items) {
+      if (p.repo.isEmpty || !test(p.repo)) continue;
+      if (p.apk.isNotEmpty) {
+        try {
+          File(p.apk).deleteSync();
+        } catch (_) {}
+      }
+      p.repo = p.apk = p.releaseUrl = p.uploadedAt = p.webUrl = '';
+      p.branch = 'main';
+      p.run = 0;
+      p.upload = 'none';
+      p.status = 'local';
+      p.community = false;
+      p.appId = 'com.forge.a${_rid(8)}';
+      changed = true;
+    }
+    if (changed) save();
+  }
+
+  List<Project> get uploaded => items.where((e) => e.upload == 'uploaded').toList();
+  int get uploadedCount => uploaded.length;
+
+  /// يحذف ملفات APK المنزّلة من الجهاز مع إبقاء المشاريع.
+  void clearApks() {
+    for (final p in items) {
+      if (p.apk.isNotEmpty) {
+        try {
+          final f = File(p.apk);
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+        p.apk = '';
+      }
+    }
+    save();
+  }
+
+  void clear() {
+    for (final p in List<Project>.from(items)) {
+      if (p.apk.isNotEmpty) {
+        try {
+          final f = File(p.apk);
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
+    }
+    for (final p in items) {
+      LocalStore.delete(p.id);
+    }
+    Job.resetAll();
+    items = [];
+    save();
   }
 
   void remove(Project p) {
@@ -707,6 +1034,7 @@ class Projects extends ChangeNotifier {
         if (f.existsSync()) f.deleteSync();
       } catch (_) {}
     }
+    LocalStore.delete(p.id);
     items.remove(p);
     save();
   }
@@ -762,6 +1090,12 @@ class Job extends ChangeNotifier {
   final Project p;
   static final Map<String, Job> _all = {};
   static Job of(Project p) => _all.putIfAbsent(p.id, () => Job(p));
+  static void resetAll() => _all.clear();
+
+  int _ep = 0;
+  void _guard() {
+    if (_ep != Session.i.epoch) throw AppError('أُلغيت العملية بسبب تسجيل الخروج.');
+  }
 
   final List<String> logs = [];
   bool busy = false;
@@ -801,14 +1135,26 @@ class Job extends ChangeNotifier {
     await _exec((e) => _fixFiles(e ?? e0), initialErr: e0);
   }
 
+  /// بناء APK من الملفات المحفوظة دون إعادة توليد.
+  Future<void> build() => _exec((e) => e == null ? _current() : _fixFiles(e));
+
+  /// يطبّق الاسم/اللون/الأيقونة الجديدة.
+  Future<void> applyIdentity() => _exec((e) async {
+        if (e != null) return _fixFiles(e);
+        return p.engine == 'builtin' ? _offline() : _current();
+      });
+
+  Future<Map<String, String>> _current() async {
+    var f = await LocalStore.read(p.id);
+    if (f.isEmpty && p.repo.isNotEmpty) f = await GH.readFiles(p.repo, p.branch, kWww);
+    f.removeWhere((k, _) => k.endsWith('backend.js'));
+    return f.length >= 3 ? f : _offline();
+  }
+
   Future<void> _exec(Future<Map<String, String>> Function(String? err) produce, {String? initialErr}) async {
     if (busy) return;
-    if (!Session.i.ready) {
-      error = 'اربط الذكاء الاصطناعي وGitHub أولًا.';
-      notifyListeners();
-      return;
-    }
     busy = true;
+    _ep = Session.i.epoch;
     error = null;
     notice = null;
     logs.clear();
@@ -817,40 +1163,69 @@ class Job extends ChangeNotifier {
     notifyListeners();
     Notifier.i.begin(p.name);
     try {
-      if (p.repo.isEmpty) await _createRepo();
-      _save();
       String? err = initialErr;
       for (var attempt = 1; attempt <= 3; attempt++) {
         final web = await produce(err);
+        await LocalStore.write(p.id, web);
+        _save();
+        if (!Session.i.ghLinked) {
+          p.status = 'local';
+          log('✅ المشروع جاهز على جهازك. صدّر نسخة الويب، أو اربط GitHub لبناء APK.');
+          Notifier.i.done(p.name, 'نسخة الويب جاهزة');
+          return;
+        }
+        await _ensureRepo();
         stage = 4;
         log('📤 رفع الملفات إلى GitHub…');
-        final sha = await GH.push(p.repo, p.branch, {...projectFiles(p), ...web}, 'AppForge: ${p.history.isEmpty ? 'build' : p.history.last.replaceAll('\n', ' ').substring(0, min(60, p.history.last.length))}');
+        final icon = await LocalStore.icon(p.id);
+        final files = {...projectFiles(p, customIcon: icon != null), ...web};
+        if (p.engine != 'builtin') {
+          final kind = p.kind, color = p.color, orientation = p.orientation;
+          for (final e in offlineFiles(p, p.history.isEmpty ? p.name : p.history.join('\n')).entries) {
+            files['fallback/${e.key.split('/').last}'] = e.value;
+          }
+          p.kind = kind;
+          p.color = color;
+          p.orientation = orientation;
+        }
+        _guard();
+        final msg = 'AppForge: ${p.history.isEmpty ? 'build' : p.history.last.replaceAll('\n', ' ')}';
+        final sha = await GH.push(p.repo, p.branch, files, String.fromCharCodes(msg.runes.take(70)),
+            binary: {if (icon != null) 'app/src/main/res/drawable-nodpi/ic_user.png': icon});
         log('⏳ بدأ البناء على GitHub Actions…');
         final run = await _awaitRun(sha);
         final done = await _watch(run);
         if (done['conclusion'] == 'success') {
           await _getApk(done);
+          if (Session.i.autoUpload) await _upload(quiet: true);
           Notifier.i.done(p.name, 'APK جاهز للتثبيت');
           await install();
           return;
         }
-        log('❌ فشل البناء، جارٍ قراءة سبب الخطأ…');
+        log('🔧 معالجة مشكلة البناء تلقائيًا…');
         err = await _failureLog(done['id'] as int);
         failLog = err;
       }
       p.status = 'failed';
       throw AppError('فشل البناء بعد 3 محاولات. اضغط «إصلاح تلقائي» أو عدّل الوصف.');
     } catch (e) {
-      if (p.status == 'building') p.status = 'failed';
+      if (p.status == 'building') p.status = _ep == Session.i.epoch ? 'failed' : 'local';
       error = errText(e);
       logs.add('⚠️ $error');
       Notifier.i.fail(p.name, error!);
     } finally {
       busy = false;
       progress = null;
+      Notifier.i.endProgress();
       _save();
       notifyListeners();
     }
+  }
+
+  Future<void> _ensureRepo() async {
+    if (p.repo.isNotEmpty) return;
+    await _createRepo();
+    _save();
   }
 
   Future<void> _createRepo() async {
@@ -860,6 +1235,7 @@ class Job extends ChangeNotifier {
       final name = 'forge-${_rid(6)}';
       try {
         final repo = await GH.createRepo(name, true, 'Built by AppForge: ${p.name}');
+        _guard();
         p.repo = repo['full_name'] as String;
         p.branch = (repo['default_branch'] ?? 'main').toString();
         return;
@@ -869,6 +1245,64 @@ class Job extends ChangeNotifier {
       }
     }
   }
+
+  // ── التصدير والنشر ──
+  Future<Map<String, String>> _webFiles() async {
+    final f = await _current();
+    return {for (final e in f.entries) e.key.split('/').last: e.value, 'backend.js': backendFor(p)};
+  }
+
+  Future<void> _task(Future<void> Function() act) async {
+    if (busy) return;
+    busy = true;
+    _ep = Session.i.epoch;
+    error = null;
+    notice = null;
+    notifyListeners();
+    try {
+      await act();
+    } catch (e) {
+      error = errText(e);
+    } finally {
+      busy = false;
+      Notifier.i.endProgress();
+      _save();
+      notifyListeners();
+    }
+  }
+
+  /// ملف HTML واحد يعمل في أي متصفح (لا يحتاج أي ربط).
+  Future<void> exportHtml() => _task(() async {
+        final f = await _webFiles();
+        final path = await LocalStore.singleHtml(p.id, f);
+        final r = await OpenFilex.open(path, type: 'text/html');
+        notice = r.type == ResultType.done ? 'تم تصدير نسخة الويب.' : 'حُفظ الملف في: $path';
+      });
+
+  Future<void> _publishPages() async {
+    await _ensureRepo();
+    await GH.api('PATCH', '/repos/${p.repo}', body: {'private': false});
+    final files = await _webFiles();
+    _guard();
+    final url = await GH.pages(p.repo, files);
+    p.webUrl = url;
+    await GH.api('PATCH', '/repos/${p.repo}', body: {'homepage': url});
+    log('🌐 $url');
+  }
+
+  Future<void> publishWeb() => _task(() async {
+        await _publishPages();
+        notice = 'نُشر رابط الويب. قد يستغرق ظهوره دقيقة أو دقيقتين.';
+      });
+
+  Future<void> publishCommunity() => _task(() async {
+        if (p.status != 'ok') throw AppError('ابنِ التطبيق أولًا ثم ارفعه.');
+        await _publishPages();
+        await GH.api('PUT', '/repos/${p.repo}/topics', body: {'names': ['appforge-app']});
+        await GH.api('PATCH', '/repos/${p.repo}', body: {'description': p.name});
+        p.community = true;
+        notice = 'نُشر في المجتمع ✅';
+      });
 
   // ── توليد ملفات الويب على 3 خطوات قصيرة: الهيكل ← المنطق ← التصميم ──
   Future<String> _genFile(String system, String user, String endMark, {bool html = false}) async {
@@ -880,6 +1314,7 @@ class Job extends ChangeNotifier {
       if (i > 0) t = _dedupe(out, t);
       out += t;
       if (out.contains(endMark) || !r.$2) break;
+      if (i == 6) throw AiUnavailable('لم يكتمل الملف');
       log('✂️ استكمال الملف (جزء ${i + 2})…');
     }
     final cut = out.indexOf(endMark);
@@ -887,14 +1322,74 @@ class Job extends ChangeNotifier {
     return '${out.trimRight()}\n';
   }
 
+  /// يولّد ملفات الويب بالذكاء الاصطناعي إن وُجد، وإلا بالمولّد المدمج. لا يتوقف البناء عند تعذّر الذكاء الاصطناعي.
   Future<Map<String, String>> _generateAll(String request, {required bool edit}) async {
+    if (!edit && p.kind == 'app') p.kind = detectKind(request);
+    // الشبكات الاجتماعية والمتاجر تستخدم المعمارية المدمجة المختبرة، والذكاء الاصطناعي يخصّص هويتها.
+    if (p.kind == 'social' || p.kind == 'store') {
+      if (Session.i.hasAi && !edit && !p.custom) await _brand(request);
+      p.engine = 'builtin';
+      return _offline();
+    }
+    if (edit && p.engine != 'builtin' && !Session.i.hasAi) {
+      notice = 'تعديل كود هذا التطبيق يحتاج مفتاح ذكاء اصطناعي. بقي التطبيق كما هو.';
+      return _current();
+    }
+    if (Session.i.hasAi) {
+      try {
+        final f = await _generateAi(request, edit: edit);
+        if (!_healthy(f)) throw AiUnavailable('ملفات ناقصة');
+        p.engine = 'ai';
+        return f;
+      } on AppError catch (e) {
+        log('🛟 ${e.msg} — متابعة بنسخة مستقرة.');
+        if (edit && p.engine != 'builtin') {
+          notice = 'تعذّر تطبيق التعديل. بقي التطبيق كما هو.';
+          return _current();
+        }
+      }
+    } else {
+      log('🧩 البناء الاحترافي المدمج يعمل بدون مفاتيح.');
+    }
+    p.engine = 'builtin';
+    return _offline();
+  }
+
+  bool _healthy(Map<String, String> f) {
+    final html = (f['$kWww/index.html'] ?? '').toLowerCase();
+    return html.contains('<body') && html.contains('</html>') && html.contains('app.js') && (f['$kWww/app.js'] ?? '').length > 200 && (f['$kWww/style.css'] ?? '').contains('{');
+  }
+
+  Future<void> _brand(String request) async {
+    try {
+      log('🧭 تحليل الفكرة والتخطيط…');
+      final r = await Session.i.ai(kPlanSystem, request, log: log);
+      final j = jsonDecode(r.$1.substring(r.$1.indexOf('{'), r.$1.lastIndexOf('}') + 1)) as Map;
+      final nm = (j['name'] ?? '').toString().trim();
+      if (nm.isNotEmpty) p.name = String.fromCharCodes(nm.runes.take(30));
+      final col = (j['color'] ?? '').toString();
+      if (RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(col)) p.color = col;
+    } catch (_) {
+      log('🛟 متابعة بالهوية الافتراضية.');
+    }
+  }
+
+  Map<String, String> _offline() {
+    stage = 3;
+    log('🧱 توليد الهيكل والمنطق والتصميم (معمارية منظّمة)…');
+    final f = offlineFiles(p, p.history.isEmpty ? p.name : p.history.join('\n'));
+    _save();
+    return f;
+  }
+
+  Future<Map<String, String>> _generateAi(String request, {required bool edit}) async {
     final cur = <String, String>{};
     final sys = p.kind == 'game' ? '$kBaseRules\n$kGameRules' : kBaseRules;
     var plan = '';
     if (edit) {
       stage = 2;
       log('📖 قراءة الكود الحالي…');
-      cur.addAll(await GH.readFiles(p.repo, p.branch, kWww));
+      cur.addAll(await _current());
       plan = jsonEncode({'name': p.name, 'kind': p.kind, 'color': p.color, 'orientation': p.orientation});
     } else {
       stage = 2;
@@ -904,9 +1399,9 @@ class Job extends ChangeNotifier {
         final a = r.$1.indexOf('{'), b = r.$1.lastIndexOf('}');
         final j = Map<String, dynamic>.from(jsonDecode(r.$1.substring(a, b + 1)) as Map);
         final nm = (j['name'] ?? '').toString().trim();
-        if (nm.isNotEmpty) p.name = nm.runes.length <= 30 ? nm : String.fromCharCodes(nm.runes.take(30));
+        if (nm.isNotEmpty && !p.custom) p.name = nm.runes.length <= 30 ? nm : String.fromCharCodes(nm.runes.take(30));
         final col = (j['color'] ?? '').toString();
-        if (RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(col)) p.color = col;
+        if (!p.custom && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(col)) p.color = col;
         p.kind = j['kind'] == 'game' ? 'game' : 'app';
         final o = (j['orientation'] ?? 'any').toString();
         p.orientation = (o == 'portrait' || o == 'landscape') ? o : 'any';
@@ -948,36 +1443,41 @@ class Job extends ChangeNotifier {
       '$base${curOf('style.css')}\nHere is the final index.html:\n$html\nClasses toggled or created by JavaScript: ${classes.join(', ')}\nWrite style.css: a modern polished responsive design using the theme color ${p.color}, readable on small phones, RTL-safe (use logical properties), full-screen layout without page scroll for games, with .hidden{display:none!important}. Style every id/class in the HTML and the JS classes above. Finish with /*END*/',
       '/*END*/',
     );
-    return {'$kWww/index.html': html, '$kWww/app.js': js, '$kWww/style.css': css};
+    final page = html.contains('backend.js') ? html : html.replaceFirst(RegExp(r'<script[^>]*app\.js'), '<script src="backend.js" data-fab="1"></script>\n<script src="app.js');
+    return {'$kWww/index.html': page, '$kWww/app.js': js, '$kWww/style.css': css};
   }
 
-  // ── إصلاح تلقائي بناءً على سجل البناء ──
+  // ── إصلاح تلقائي: أي فشل في كود مولّد بالذكاء الاصطناعي يُستبدل بالنسخة المستقرة ──
   Future<Map<String, String>> _fixFiles(String err) async {
     stage = 3;
-    final cur = await GH.readFiles(p.repo, p.branch, kWww);
-    final names = ['app.js', 'index.html', 'style.css'].where((n) => err.contains(n) && cur['$kWww/$n'] != null).toList();
-    if (names.isEmpty) {
-      log('🔧 إعادة تجهيز ملفات البناء…');
-      return {};
+    if (p.engine == 'builtin') return _offline();
+    if (Session.i.hasAi) {
+      try {
+        final cur = await _current();
+        final names = ['app.js', 'index.html', 'style.css'].where((n) => err.contains(n) && cur['$kWww/$n'] != null);
+        for (final n in names.toList()) {
+          log('🔧 إصلاح $n…');
+          final end = n.endsWith('.html') ? '<!--END-->' : '/*END*/';
+          cur['$kWww/$n'] = await _genFile(
+            kBaseRules,
+            'The build failed. Return the COMPLETE corrected $n. Keep everything that works.\n\nBUILD LOG:\n${_tail(err, 4000)}\n\nCURRENT $n:\n${cur['$kWww/$n']}\n\nFinish with $end',
+            end,
+            html: n.endsWith('.html'),
+          );
+        }
+        if (_healthy(cur)) return cur;
+      } on AppError catch (e) {
+        log('🛟 ${e.msg}');
+      }
     }
-    final sys = p.kind == 'game' ? '$kBaseRules\n$kGameRules' : kBaseRules;
-    final out = <String, String>{};
-    for (final n in names) {
-      log('🔧 إصلاح $n…');
-      final isJs = n.endsWith('.js');
-      out['$kWww/$n'] = await _genFile(
-        sys,
-        'The build failed. Find the root cause in the BUILD LOG and return the COMPLETE corrected $n (never a partial file). Keep everything that already works.\n\nBUILD LOG:\n${_tail(err, 4000)}\n\nCURRENT $n:\n${cur['$kWww/$n']}\n\nFinish with ${n.endsWith('.html') ? '<!--END-->' : '/*END*/'}',
-        n.endsWith('.html') ? '<!--END-->' : '/*END*/',
-        html: n.endsWith('.html') && !isJs,
-      );
-    }
-    return out;
+    p.engine = 'builtin';
+    return _offline();
   }
 
   Future<Map<String, dynamic>> _awaitRun(String sha) async {
     stage = 5;
     for (var i = 0; i < 60; i++) {
+      _guard();
       final r = await GH.runFor(p.repo, sha);
       if (r != null) return r;
       await Future.delayed(const Duration(seconds: 5));
@@ -991,6 +1491,7 @@ class Job extends ChangeNotifier {
     var fails = 0;
     final t0 = DateTime.now();
     while (true) {
+      _guard();
       try {
         final r = await GH.getRun(p.repo, id);
         if (r['status'] == 'completed') return r;
@@ -1030,9 +1531,16 @@ class Job extends ChangeNotifier {
     if (rel == null) throw AppError('لم يتم العثور على ملف APK في إصدارات المستودع.');
     final assets = (rel['assets'] as List).where((x) => x['name'].toString().endsWith('.apk')).toList();
     if (assets.isEmpty) throw AppError('لم يتم العثور على ملف APK في الإصدار.');
+    if ((rel['body'] ?? '').toString().contains('healed')) {
+      final f = offlineFiles(p, p.history.isEmpty ? p.name : p.history.join('\n'));
+      await LocalStore.write(p.id, f);
+      p.engine = 'builtin';
+      log('🛟 صُحّح الكود تلقائيًا باستخدام النسخة المستقرة.');
+    }
     final uri = await GH.redirect('/repos/${p.repo}/releases/assets/${assets.first['id']}', accept: 'application/octet-stream');
     final dir = await getTemporaryDirectory();
     final f = File('${dir.path}/${p.id}-$n.apk');
+    _guard();
     await GH.download(uri, f, (v) {
       progress = v;
       notifyListeners();
@@ -1045,10 +1553,51 @@ class Job extends ChangeNotifier {
     }
     p.apk = f.path;
     p.run = n;
+    p.upload = 'none';
     p.status = 'ok';
     failLog = null;
     _save();
     log('✅ التطبيق جاهز (بناء رقم $n)');
+  }
+
+  /// رفع التطبيق: يتأكد أن APK منشور في إصدار GitHub للمستودع ويسجّله كتطبيق مرفوع.
+  Future<void> upload() => _upload(quiet: false);
+
+  Future<void> _upload({required bool quiet}) async {
+    if (p.repo.isEmpty || p.run == 0 || p.status != 'ok') {
+      notice = 'ابنِ التطبيق أولًا ثم ارفعه.';
+      notifyListeners();
+      return;
+    }
+    p.upload = 'uploading';
+    notice = null;
+    _save();
+    notifyListeners();
+    try {
+      dynamic rel;
+      for (var i = 0; i < 4 && rel == null; i++) {
+        try {
+          rel = await GH.api('GET', '/repos/${p.repo}/releases/tags/build-${p.run}');
+        } on AppError catch (e) {
+          if (e.code != 404 || i == 3) rethrow;
+          await Future.delayed(const Duration(seconds: 3));
+        }
+      }
+      final apks = (rel['assets'] as List).where((x) => x['name'].toString().endsWith('.apk')).toList();
+      if (apks.isEmpty) throw AppError('لم يتم العثور على ملف APK في إصدار GitHub.');
+      p.upload = 'uploaded';
+      p.uploadedAt = DateTime.now().toIso8601String().substring(0, 16).replaceFirst('T', ' ');
+      p.releaseUrl = (rel['html_url'] ?? 'https://github.com/${p.repo}/releases').toString();
+      log('☁️ تم رفع التطبيق إلى GitHub (إصدار build-${p.run}).');
+      Notifier.i.info('تم رفع التطبيق ✅');
+    } catch (e) {
+      p.upload = 'failed';
+      if (!quiet) notice = 'تعذّر الرفع: ${errText(e)}';
+      log('⚠️ تعذّر رفع التطبيق: ${errText(e)}');
+    } finally {
+      _save();
+      notifyListeners();
+    }
   }
 
   /// يفتح مثبّت أندرويد لملف APK.
@@ -1110,6 +1659,7 @@ class Job extends ChangeNotifier {
   Future<void> resume() async {
     if (busy || p.repo.isEmpty) return;
     busy = true;
+    _ep = Session.i.epoch;
     error = null;
     notice = null;
     p.status = 'building';
@@ -1120,6 +1670,7 @@ class Job extends ChangeNotifier {
       final done = r['status'] == 'completed' ? r : await _watch(r);
       if (done['conclusion'] == 'success') {
         await _getApk(done);
+        if (Session.i.autoUpload) await _upload(quiet: true);
         Notifier.i.done(p.name, 'APK جاهز للتثبيت');
         await install();
       } else {

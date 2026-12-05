@@ -1,6 +1,7 @@
 {
   "name": "AppForge",
   "color": "#6d4aff",
-  "permissions": ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS"],
-  "queries": true
+  "permissions": ["INTERNET", "ACCESS_NETWORK_STATE", "REQUEST_INSTALL_PACKAGES", "POST_NOTIFICATIONS", "RECORD_AUDIO"],
+  "queries": true,
+  "speech": true
 }

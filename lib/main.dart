@@ -71,7 +71,7 @@ class AppForgeApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         scaffoldMessengerKey: Notifier.msgKey,
         locale: Locale(L10n.i.lang),
-        supportedLocales: const [Locale('ar'), Locale('en'), Locale('fr')],
+        supportedLocales: const [Locale('ar'), Locale('en'), Locale('fr'), Locale('es')],
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
         themeMode: L10n.i.mode,
         theme: _theme(Brightness.light),
