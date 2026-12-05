@@ -73,6 +73,14 @@ class Text extends m.StatelessWidget {
 }
 
 const Map<String, List<String>> _d = {
+  "الصق الرابط أو الكود أولًا.": ["Paste the link or the code first.", "Collez d'abord le lien ou le code."],
+  "ابدأ الربط من جديد.": ["Start linking again.", "Recommencez la liaison."],
+  "تم الربط بنجاح ✅": ["Linked successfully ✅", "Liaison réussie ✅"],
+  "يفتح المتصفح، تضغط «Authorize» ثم يعود التطبيق تلقائيًا مربوطًا بالموديل المجاني.": ["Opens the browser; tap “Authorize” and the app returns automatically, linked to the free model.", "Ouvre le navigateur ; appuyez sur « Authorize » et l'app revient automatiquement, reliée au modèle gratuit."],
+  "لم يعد التطبيق تلقائيًا؟ الصق الرابط الذي ظهر في المتصفح (أو الكود) هنا ثم اضغط إتمام الربط.": ["Did the app not reopen? Paste the link shown in the browser (or the code) here, then tap Finish linking.", "L'app ne s'est pas rouverte ? Collez ici le lien affiché dans le navigateur (ou le code), puis appuyez sur Terminer la liaison."],
+  "إتمام الربط": ["Finish linking", "Terminer la liaison"],
+  "لصق من الحافظة": ["Paste from clipboard", "Coller depuis le presse-papiers"],
+  "إعادة فتح المتصفح": ["Reopen browser", "Rouvrir le navigateur"],
   "لا يوجد اتصال بالإنترنت أو تعذّر الوصول إلى الخادم.": ["No internet connection or the server is unreachable.", "Pas de connexion Internet ou serveur inaccessible."],
   "انتهت مهلة الاتصال، حاول مرة أخرى.": ["Connection timed out, try again.", "Délai de connexion dépassé, réessayez."],
   "تعذّر إنشاء اتصال آمن. تحقق من الإنترنت والتاريخ والوقت.": ["Could not create a secure connection. Check internet, date and time.", "Connexion sécurisée impossible. Vérifiez Internet, la date et l'heure."],

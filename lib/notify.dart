@@ -135,6 +135,12 @@ class Notifier extends ChangeNotifier {
     _show(3, title, '$name — $tt');
   }
 
+  void info(String text) {
+    final tt = tr(text);
+    _toast(tt, 1);
+    if (enabled) _show(4, 'AppForge', tt);
+  }
+
   void endProgress() => _end();
 
   /// يرجع true إذا كانت إشعارات النظام مسموحة.

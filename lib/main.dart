@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -8,8 +9,24 @@ import 'i18n.dart' show L10n;
 import 'notify.dart';
 import 'screens.dart';
 
+/// يلتقط روابط appforge://… أثناء عمل التطبيق (قبل أي مستمع آخر).
+class _Links with WidgetsBindingObserver {
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
+    final u = routeInformation.uri;
+    if (u.scheme == 'appforge') {
+      unawaited(Session.i.handleLink(u));
+      return true;
+    }
+    return false;
+  }
+}
+
+final _links = _Links();
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  WidgetsBinding.instance.addObserver(_links);
   await Session.i.load();
   await L10n.i.load();
   try {
@@ -17,6 +34,8 @@ Future<void> main() async {
   } catch (_) {}
   Projects.i.load();
   unawaited(Session.i.validate());
+  final start = PlatformDispatcher.instance.defaultRouteName;
+  if (start.startsWith('appforge:')) unawaited(Session.i.handleLink(Uri.parse(start)));
   runApp(const AppForgeApp());
 }
 
@@ -58,6 +77,8 @@ class AppForgeApp extends StatelessWidget {
         theme: _theme(Brightness.light),
         darkTheme: _theme(Brightness.dark),
         home: const Root(),
+        onGenerateInitialRoutes: (_) => [MaterialPageRoute<void>(builder: (_) => const Root())],
+        onUnknownRoute: (_) => MaterialPageRoute<void>(builder: (_) => const Root()),
       ),
     );
   }

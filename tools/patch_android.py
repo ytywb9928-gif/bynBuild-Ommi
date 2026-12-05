@@ -30,6 +30,16 @@ if cfg.get('queries') and '</queries>' in t:
          '            <data android:scheme="https"/>\n'
          '        </intent>\n    ')
     t = t.replace('</queries>', q + '</queries>', 1)
+# ---------- Deep Link: appforge://openrouter/callback ----------
+if 'android:scheme="appforge"' not in t:
+    filt = ('        <intent-filter>\n'
+            '            <action android:name="android.intent.action.VIEW"/>\n'
+            '            <category android:name="android.intent.category.DEFAULT"/>\n'
+            '            <category android:name="android.intent.category.BROWSABLE"/>\n'
+            '            <data android:scheme="appforge" android:host="openrouter"/>\n'
+            '        </intent-filter>\n'
+            '        <meta-data android:name="flutter_deeplinking_enabled" android:value="true"/>\n')
+    t = t.replace('</activity>', filt + '        </activity>', 1)
 with open(mf, 'w', encoding='utf-8') as f:
     f.write(t)
 

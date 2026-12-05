@@ -49,21 +49,37 @@ class LinkScreen extends StatefulWidget {
 }
 
 class _LinkScreenState extends State<LinkScreen> {
-  bool aiBusy = false, ghBusy = false;
+  bool ghBusy = false, finishing = false;
   String? err;
   DeviceCode? code;
+  final pasteCtl = TextEditingController();
+
+  @override
+  void dispose() {
+    pasteCtl.dispose();
+    super.dispose();
+  }
 
   Future<void> _ai() async {
-    setState(() {
-      aiBusy = true;
-      err = null;
-    });
+    setState(() => err = null);
     try {
       await Session.i.quickOpenRouter();
     } catch (e) {
       if (mounted) setState(() => err = errText(e));
+    }
+  }
+
+  Future<void> _finish() async {
+    setState(() {
+      finishing = true;
+      err = null;
+    });
+    try {
+      await Session.i.completeOpenRouter(pasteCtl.text);
+    } catch (e) {
+      if (mounted) setState(() => err = errText(e));
     } finally {
-      if (mounted) setState(() => aiBusy = false);
+      if (mounted) setState(() => finishing = false);
     }
   }
 
@@ -153,10 +169,34 @@ class _LinkScreenState extends State<LinkScreen> {
                     _linkCard(
                       icon: Icons.psychology,
                       title: 'ربط الذكاء الاصطناعي بضغطة واحدة',
-                      hint: 'يفتح المتصفح، تضغط «Authorize» ثم ترجع إلى التطبيق مربوطًا بالموديل المجاني.',
+                      hint: 'يفتح المتصفح، تضغط «Authorize» ثم يعود التطبيق تلقائيًا مربوطًا بالموديل المجاني.',
                       done: s.aiLinked,
-                      busy: aiBusy,
+                      busy: s.orPending,
                       onTap: _ai,
+                      extra: (!s.orPending || s.aiLinked)
+                          ? null
+                          : Padding(
+                              padding: const EdgeInsets.only(top: 14),
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                const Text('لم يعد التطبيق تلقائيًا؟ الصق الرابط الذي ظهر في المتصفح (أو الكود) هنا ثم اضغط إتمام الربط.', style: TextStyle(fontSize: 12)),
+                                const SizedBox(height: 8),
+                                TextField(controller: pasteCtl, minLines: 1, maxLines: 3, decoration: const InputDecoration(hintText: 'appforge://openrouter/callback?code=…')),
+                                const SizedBox(height: 8),
+                                Wrap(spacing: 8, children: [
+                                  FilledButton.tonal(onPressed: finishing ? null : _finish, child: const Text('إتمام الربط')),
+                                  TextButton.icon(
+                                    onPressed: () async {
+                                      final d = await Clipboard.getData('text/plain');
+                                      if (d?.text != null) pasteCtl.text = d!.text!;
+                                    },
+                                    icon: const Icon(Icons.paste, size: 16),
+                                    label: const Text('لصق من الحافظة'),
+                                  ),
+                                  TextButton(onPressed: _ai, child: const Text('إعادة فتح المتصفح')),
+                                  TextButton(onPressed: Session.i.cancelQuick, child: const Text('إلغاء')),
+                                ]),
+                              ]),
+                            ),
                     ),
                     _linkCard(
                       icon: Icons.hub,
@@ -183,10 +223,10 @@ class _LinkScreenState extends State<LinkScreen> {
                               ]),
                             ),
                     ),
-                    if (err != null)
+                    if (err != null || s.linkError != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
-                        child: Text(err!, textAlign: TextAlign.center, style: const TextStyle(color: kRed)),
+                        child: Text(err ?? s.linkError!, textAlign: TextAlign.center, style: const TextStyle(color: kRed)),
                       ),
                   ]);
                 },

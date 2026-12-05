@@ -40,6 +40,8 @@ String errText(Object e) {
 /// (أو ضعه هنا مباشرة). هو معرّف عام وليس سرًّا، ويُعدّ مرة واحدة فقط من المطوّر وليس من المستخدم.
 const String kGithubClientId = String.fromEnvironment('GH_CLIENT_ID');
 
+/// رابط العودة الخاص بالتطبيق (Deep Link) بعد تفويض OpenRouter.
+const String kOrCallback = 'appforge://openrouter/callback';
 const String kAiModel = 'openrouter/free';
 const List<String> kAiFallback = ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free'];
 const int kMaxTokens = 3500;
@@ -58,7 +60,9 @@ class Session extends ChangeNotifier {
   late SharedPreferences prefs;
   String token = '', login = '', aiKey = '';
   bool _cancel = false;
-  HttpServer? _srv;
+  bool orPending = false;
+  String? linkError;
+  String _lastCode = '';
 
   bool get ghLinked => token.isNotEmpty;
   bool get aiLinked => aiKey.isNotEmpty;
@@ -216,51 +220,63 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ── OpenRouter OAuth PKCE (استقبال محلي على الهاتف) ──
+  // ── OpenRouter OAuth PKCE عبر Deep Link: appforge://openrouter/callback ──
   static String _rand(int n) {
     const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
     final r = Random.secure();
     return List.generate(n, (_) => a[r.nextInt(a.length)]).join();
   }
 
-  Future<void> cancelQuick() async {
-    final s = _srv;
-    _srv = null;
-    try {
-      await s?.close(force: true);
-    } catch (_) {}
+  void cancelQuick() {
+    orPending = false;
+    notifyListeners();
   }
 
+  /// يفتح صفحة التفويض. يُحفظ code_verifier على القرص ليكتمل الربط حتى لو أُعيد تشغيل التطبيق.
   Future<void> quickOpenRouter() async {
-    await cancelQuick();
+    linkError = null;
     final v = _rand(64);
     final ch = base64Url.encode(sha256.convert(ascii.encode(v)).bytes).replaceAll('=', '');
-    final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _srv = srv;
-    final cb = 'http://localhost:${srv.port}/callback';
-    final u = Uri.https('openrouter.ai', '/auth', {'callback_url': cb, 'code_challenge': ch, 'code_challenge_method': 'S256'});
-    String? code;
+    await prefs.setString('orVerifier', v);
+    orPending = true;
+    notifyListeners();
+    final u = Uri.https('openrouter.ai', '/auth', {'callback_url': kOrCallback, 'code_challenge': ch, 'code_challenge_method': 'S256'});
+    bool ok = false;
     try {
-      final ok = await launchUrl(u, mode: LaunchMode.externalApplication);
-      if (!ok) throw AppError('تعذّر فتح المتصفح.');
-      await for (final req in srv.timeout(const Duration(minutes: 5))) {
-        final c = req.uri.path == '/callback' ? req.uri.queryParameters['code'] : null;
-        req.response.headers.contentType = ContentType('text', 'html', charset: 'utf-8');
-        if (c != null && c.isNotEmpty) {
-          req.response.write('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body dir="rtl" style="font-family:sans-serif;text-align:center;padding:60px 20px;background:#080b24;color:#fff"><h2>✅</h2><p>AppForge</p></body></html>');
-          await req.response.close();
-          code = c;
-          break;
-        }
-        req.response.statusCode = 404;
-        await req.response.close();
-      }
-    } on TimeoutException {
-      throw AppError('انتهت مهلة الربط. أعد المحاولة.');
-    } finally {
-      await cancelQuick();
+      ok = await launchUrl(u, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!ok) {
+      orPending = false;
+      notifyListeners();
+      throw AppError('تعذّر فتح المتصفح.');
     }
-    if (code == null) throw AppError('تم إلغاء الربط.');
+  }
+
+  /// يلتقط رابط العودة appforge://openrouter/callback?code=… ويكمل الربط تلقائيًا.
+  Future<void> handleLink(Uri u) async {
+    if (u.scheme != 'appforge' || u.host != 'openrouter') return;
+    final code = u.queryParameters['code'] ?? '';
+    if (code.isEmpty || code == _lastCode) return;
+    try {
+      await completeOpenRouter(code);
+    } catch (e) {
+      orPending = false;
+      linkError = errText(e);
+      notifyListeners();
+    }
+  }
+
+  /// يبدّل الكود بمفتاح API ويحفظه. يقبل الكود نفسه أو الرابط الكامل (للإتمام اليدوي الاحتياطي).
+  Future<void> completeOpenRouter(String input) async {
+    var code = input.trim();
+    if (code.contains('code=')) {
+      try {
+        code = Uri.parse(code).queryParameters['code'] ?? code;
+      } catch (_) {}
+    }
+    if (code.isEmpty) throw AppError('الصق الرابط أو الكود أولًا.');
+    final v = prefs.getString('orVerifier') ?? '';
+    if (v.isEmpty) throw AppError('ابدأ الربط من جديد.');
     final res = await http
         .post(Uri.parse('https://openrouter.ai/api/v1/auth/keys'),
             headers: {'content-type': 'application/json'},
@@ -274,8 +290,13 @@ class Session extends ChangeNotifier {
     if (res.statusCode != 200 || key.isEmpty) {
       throw AppError(res.statusCode == 403 ? 'انتهت صلاحية الكود. أعد المحاولة.' : 'فشل الربط مع OpenRouter (${res.statusCode}).');
     }
+    _lastCode = code;
     aiKey = key;
+    orPending = false;
+    linkError = null;
+    await prefs.remove('orVerifier');
     await _persist();
+    Notifier.i.info('تم الربط بنجاح ✅');
     notifyListeners();
   }
 
