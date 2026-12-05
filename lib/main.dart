@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core.dart';
-import 'i18n.dart';
+import 'i18n.dart' show L10n;
 import 'notify.dart';
 import 'screens.dart';
 
@@ -57,7 +57,7 @@ class AppForgeApp extends StatelessWidget {
         themeMode: L10n.i.mode,
         theme: _theme(Brightness.light),
         darkTheme: _theme(Brightness.dark),
-        home: const HomeScreen(),
+        home: const Root(),
       ),
     );
   }

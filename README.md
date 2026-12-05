@@ -1,6 +1,10 @@
-# AppForge
-تطبيق أندرويد (Flutter): تكتب فكرة ← الذكاء الاصطناعي يولّد الكود على مراحل صغيرة ← GitHub Actions يبني ← يُنزَّل APK ويُثبَّت مباشرة.
+# AppForge 2.0
 
-- الدخول بـ GitHub (Device Flow أو توكن PAT بصلاحيتي repo وworkflow).
-- الذكاء الاصطناعي: ربط سريع بضغطة واحدة عبر OpenRouter (openrouter/free) أو Groq/Gemini/OpenAI/Anthropic بمفتاحك، ويُحفظ محليًا مع تبديل تلقائي عند نفاد الحد.
-- ادفع هذا المجلد إلى مستودع GitHub ← يبني الـ workflow ملف APK.
+اكتب فكرة (تطبيق أو لعبة) ← الذكاء الاصطناعي يبني مشروع WebView/Canvas يعمل بدون إنترنت على 3 خطوات (الهيكل ← المنطق ← التصميم) ← يُنشأ مستودع GitHub ← GitHub Actions يبني APK ← تنزيل وتثبيت.
+
+الربط بضغطة «موافق»: OpenRouter OAuth PKCE (openrouter/free، max_tokens 3500) + GitHub Device Flow.
+
+## إعداد لمرة واحدة (للمطوّر فقط، وليس للمستخدم)
+1. GitHub ← Settings ← Developer settings ← OAuth Apps ← New OAuth App، وفعّل **Enable Device Flow**.
+2. انسخ الـ Client ID (معرّف عام وليس سرًّا) وضعه في: Settings ← Secrets and variables ← Actions ← **Variables** باسم `GH_CLIENT_ID`.
+3. ادفع هذا المجلد إلى مستودع GitHub، وسيبني الـ workflow ملف APK.

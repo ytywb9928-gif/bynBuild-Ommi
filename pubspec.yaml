@@ -1,7 +1,7 @@
 name: appforge
-description: AppForge - حوّل فكرتك إلى تطبيق أندرويد جاهز للتثبيت
+description: AppForge - حوّل فكرتك إلى تطبيق أو لعبة أندرويد جاهزة للتثبيت
 publish_to: none
-version: 1.0.0+1
+version: 2.0.0+1
 environment:
   sdk: ">=3.4.0 <4.0.0"
 dependencies:
@@ -14,12 +14,8 @@ dependencies:
   url_launcher: 6.3.1
   path_provider: 2.1.5
   open_filex: 4.6.0
-  share_plus: 10.1.3
   archive: 3.6.1
   crypto: 3.0.6
   flutter_local_notifications: 17.2.4
 flutter:
   uses-material-design: true
-  assets:
-    - assets/build.yml
-    - assets/patch_android.py
